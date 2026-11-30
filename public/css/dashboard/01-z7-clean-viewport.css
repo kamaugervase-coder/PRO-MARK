@@ -1,0 +1,29 @@
+/* ZERO-FLASH SHIELD: Pure instant Command Centre presentation */
+  html, body {
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #0f1e17 !important;
+    color: #e5ece8 !important;
+  }
+  body main.page {
+    padding: 0 !important;
+    margin: 0 !important;
+    max-width: 100% !important;
+    background: #0f1e17 !important;
+  }
+  #zelimuLegacyBridge,
+  body main.page > header,
+  body main.page > .portal-hero,
+  body main.page > .zelimu-legacy-stats,
+  body main.page > #announcementBanner,
+  body main.page > .pm-workflow-intro,
+  body main.page > #passwordPanel:not(.zelimu-password-open),
+  body main.page > .nav-managed-section:not(.nav-active) {
+    display: none !important;
+  }
+  .zelimu-command-v1 {
+    display: block !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    min-height: 100vh !important;
+  }

@@ -3,7 +3,7 @@ const fs=require('node:fs');
 const path=require('node:path');
 const test=require('node:test');
 
-const dashboard=fs.readFileSync(path.join(__dirname,'../public/dashboard.html'),'utf8');
+const dashboard=require('../scripts/dashboard-source')();
 const approvedDashboard=fs.readFileSync(path.join(__dirname,'../public/js/zelimu-approved-dashboard.js'),'utf8');
 const financeRoutes=fs.readFileSync(path.join(__dirname,'../backend/routes/finance.js'),'utf8');
 const portalStyles=fs.readFileSync(path.join(__dirname,'../public/css/zelimu-approved-dashboard.css'),'utf8');

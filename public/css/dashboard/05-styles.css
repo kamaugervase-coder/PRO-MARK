@@ -1,0 +1,17 @@
+/* ZELIMU CBC — prevent old module sidebar from overlapping dashboard */
+#pmSidebar,
+.pm-sidebar,
+.school-workspace-sidebar {
+    position: static !important;
+    transform: none !important;
+}
+
+body:not(.modules-open) #pmSidebar,
+body:not(.modules-open) .pm-sidebar,
+body:not(.modules-open) .school-workspace-sidebar {
+    display: none !important;
+}
+
+body, main, .main-content, .dashboard-main {
+    margin-left: 0 !important;
+}

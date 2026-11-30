@@ -1,0 +1,18 @@
+#zaWorkspace{margin:18px 0 20px;padding:18px;border:1px solid #cfe4d7;border-radius:16px;background:#f2faf5}
+#zaWorkspace .za-header{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:14px;flex-wrap:wrap}
+#zaWorkspace h3{margin:0;color:#075c3c;font-size:1.15rem}#zaWorkspace p{margin:5px 0 0;color:#48665b;font-size:.88rem}
+#zaWorkspace .za-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+#zaWorkspace .za-tile{display:flex;flex-direction:column;align-items:flex-start;gap:7px;min-height:130px;text-align:left;background:#fff;border:1px solid #d4e5db;border-radius:12px;padding:15px;color:#193d2c;cursor:pointer;font:inherit}
+#zaWorkspace .za-tile:hover,#zaWorkspace .za-tile:focus-visible{border-color:#169563;box-shadow:0 3px 12px #146a4230}
+#zaWorkspace .za-tile strong{font-size:.95rem}#zaWorkspace .za-tile small{color:#567568;line-height:1.4}
+#zaWorkspace .za-detail{margin-top:14px;padding:13px 15px;background:white;border:1px solid #d4e5db;border-radius:10px;color:#2c5340}
+@media(max-width:900px){#zaWorkspace .za-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:520px){#zaWorkspace .za-grid{grid-template-columns:1fr}#zaWorkspace{padding:12px}}
+
+#zaWorkspaceDetail .zelimu-merit-logo {
+  width: 48px !important;
+  height: 48px !important;
+  object-fit: contain;
+}
+#zaWorkspaceDetail .zelimu-merit-watermark {
+  display: none !important;
+}

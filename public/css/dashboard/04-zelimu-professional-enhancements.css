@@ -1,0 +1,29 @@
+.zelimu-module-toolbar{display:flex;align-items:center;flex-wrap:wrap;gap:10px;margin:16px 0;padding:14px;background:#fff;border:1px solid #dbe5ef;border-radius:14px}
+.zelimu-module-toolbar label{font-weight:800;color:#17365d;font-size:.88rem}
+.zelimu-module-toolbar input{flex:1 1 230px;min-width:0;border:1px solid #b8c9db;border-radius:9px;padding:11px 13px;font:inherit}
+#zelimuModuleCount{font-size:.78rem;color:#52647a}
+.zelimu-owner-link{display:block;padding:12px;border:1px solid #b8c9db;border-radius:10px;text-decoration:none;font-weight:800;color:#17365d;background:#f6f9ff}
+.zelimu-owner-link:hover{background:#e9f2ff}
+.zelimu-planned{opacity:.75}
+.zelimu-planned .notice{font-style:italic}
+.pm-module-group[hidden],#navTabs button[hidden],#navTabs a[hidden]{display:none!important}
+@media(max-width:600px){.zelimu-module-toolbar{align-items:stretch}.zelimu-module-toolbar input{flex-basis:100%}}
+
+/* ZELIMU screen-first compact navigation */
+html,body{overflow-x:hidden}body main.page{max-width:none!important;width:100%!important;margin:0!important;padding:10px 16px!important}
+body main.page>header{position:sticky;top:0;z-index:90;background:#fff;padding:8px 12px;border-radius:10px;box-shadow:0 2px 10px #17365d15}
+.portal-hero,body main.page>.grid.three{display:none!important}
+#passwordPanel{display:none!important}#passwordPanel.zelimu-password-open{display:block!important}
+.pm-workflow-intro{position:fixed!important;top:86px;left:16px;bottom:12px;width:clamp(245px,23vw,315px);overflow-y:auto;overscroll-behavior:contain;z-index:30;margin:0!important;padding:12px!important}
+.pm-workflow-intro>.section-title{margin-bottom:8px!important}.pm-workflow-intro>.section-title h2{font-size:1rem!important}.pm-workflow-intro>.section-title p,.pm-workflow-intro>.section-title>.pill{display:none!important}
+.zelimu-module-toolbar{padding:5px!important;margin:0 0 8px!important}.zelimu-module-toolbar label,#zelimuModuleCount,#zelimuClearSearch{display:none!important}.zelimu-module-toolbar input{width:100%!important;min-width:0!important;padding:9px!important}
+#navTabs.pm-module-groups{display:flex!important;flex-direction:column!important;gap:5px!important;margin:0!important}
+#navTabs .pm-module-group{padding:0!important;box-shadow:none!important;border-radius:9px!important}
+#navTabs .pm-module-group>h3{display:flex;justify-content:space-between;cursor:pointer;padding:12px!important;margin:0!important;font-size:.78rem!important;user-select:none}
+#navTabs .pm-module-group>h3::after{content:'⌄';font-size:1rem}#navTabs .pm-module-group:not(.zelimu-group-open)>.pm-admin-menu{display:none!important}#navTabs .pm-module-group.zelimu-group-open>h3::after{content:'⌃'}
+#navTabs .pm-admin-menu{display:flex!important;flex-direction:column!important;padding:3px 7px 8px!important;gap:4px!important}
+#navTabs .pm-admin-menu button,#navTabs .pm-admin-menu a{width:100%;min-height:37px!important;padding:8px!important;font-size:.82rem!important;text-align:left!important}#navTabs .pm-admin-menu .notice{display:none!important}
+body main.page>.nav-managed-section,body main.page>.owner-only,body main.page>#passwordPanel{margin-left:calc(clamp(245px,23vw,315px) + 18px)!important;max-width:none!important}
+body main.page>.nav-managed-section.nav-active{min-height:calc(100dvh - 115px);max-height:calc(100dvh - 115px);overflow:auto;overscroll-behavior:contain}
+body main.page>.owner-only{display:none!important}
+@media(max-width:760px){body main.page{padding:8px!important}.pm-workflow-intro{position:relative!important;top:auto;left:auto;bottom:auto;width:100%;max-height:42dvh;overflow:auto;margin:0 0 10px!important}body main.page>.nav-managed-section,body main.page>.owner-only,body main.page>#passwordPanel{margin-left:0!important}body main.page>.nav-managed-section.nav-active{max-height:none;min-height:35dvh;overflow:visible}.pm-workflow-intro.zelimu-menu-collapsed{max-height:48px;overflow:hidden}}

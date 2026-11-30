@@ -1,0 +1,83 @@
+body main.page #zelimuWorkspaceDisplay table:not(.merit-sheet):not(.zrc-table):not(.zrc-matrix) tbody td{background:rgba(12,27,45,.62)!important;color:#e5edf5!important}
+body main.page #zelimuWorkspaceDisplay table:not(.merit-sheet):not(.zrc-table):not(.zrc-matrix) tbody tr:nth-child(even)>td{background:rgba(29,52,77,.66)!important}
+.analytics-kpi,.analytics-panel,.analytics-card,.assessment-chip,.teacher-step,.teacher-assignment-card,.teacher-class-list-card,.class-list-tile,.resource-category,.resource-row,.za-tile,.za-detail,.publication-summary-grid .publication-stat,.publication-history-card,.publication-learner-card,.publication-guardian-card{background:linear-gradient(145deg,#f1fbf4,#e5f5eb)!important;border-color:#c5e4d0!important;color:#244b36!important;box-shadow:0 2px 8px rgba(21,101,63,.08)!important}
+.analytics-kpi span,.analytics-kpi strong,.analytics-kpi small,.analytics-panel h3,.analytics-card,.assessment-chip b,.assessment-chip small,.teacher-step,.teacher-assignment-card h3,.teacher-assignment-card .assignment-teacher,.teacher-class-list-card h4,.class-list-tile h3,.class-list-tile .class-count,.resource-category,.resource-row,.za-tile,.za-tile strong,.za-tile small,.za-detail,.publication-stat strong,.publication-history-card h4,.publication-history-card p,.publication-learner-card,.publication-guardian-card{color:#244b36!important}
+.publication-guardian-card{background:#e8f6ed!important}
+.publication-history-card .publication-failure{color:#a32222!important}
+.record-class-group{margin:0 0 10px;border:1px solid rgba(255,255,255,.16);border-radius:11px;background:rgba(11,28,47,.68);overflow:hidden}
+.record-class-group>summary{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 14px;color:#f2d89d;font-weight:800;cursor:pointer;list-style-position:inside}
+.record-class-group>summary::marker{color:#e2b65c}
+.record-class-group>summary span{color:#d7e2ee;font-size:.82rem;font-weight:600;text-align:right}
+.record-class-group[open]>summary{border-bottom:1px solid rgba(255,255,255,.12);background:rgba(255,255,255,.045)}
+.record-class-group .table-wrap{border:0!important;border-radius:0!important;box-shadow:none!important}
+.record-class-group table{min-width:760px}
+.publication-class-card{background:linear-gradient(145deg,#f1fbf4,#e5f5eb)!important;border-color:#c5e4d0!important;color:#244b36!important;box-shadow:0 2px 8px rgba(21,101,63,.08)!important}
+.publication-class-card .publication-class-heading b,.publication-class-card .publication-open-link{color:#17653e!important}
+.publication-class-card .muted{color:#526b5b!important}
+.publication-class-card:hover,.publication-class-card:focus-visible{border-color:#5aaf79!important;box-shadow:0 3px 10px rgba(21,101,63,.12)!important}
+.publication-history-card,.publication-summary-grid .publication-stat,.publication-learner-card{background:linear-gradient(145deg,#f7fcf8,#edf8f0)!important}
+#publishResults .card-subsection{background:#f4fbf6!important;border-color:#d3eadb!important}
+#publishResults .publication-publish-note{background:#f3f8e9!important;border-color:#dbe8b6!important;color:#536222!important}
+body main.page #zelimuWorkspaceDisplay #publishResults table tbody td{background:#f4fbf6!important;color:#244b36!important}
+body main.page #zelimuWorkspaceDisplay #publishResults table tbody tr:nth-child(even)>td{background:#e8f6ed!important}
+body main.page #zelimuWorkspaceDisplay #publishResults table tbody tr:hover>td{background:#d8efdf!important}
+body main.page #zelimuWorkspaceDisplay #pm24_workspace.pm24-communication-active{display:flex!important;flex-direction:column;height:calc(100dvh - 120px);min-height:0!important;max-height:calc(100dvh - 120px);overflow:hidden!important;padding:12px!important;scroll-margin-top:16px}
+body main.page #zelimuWorkspaceDisplay #pm24_workspace.pm24-communication-active>.section-title{flex:0 0 auto;margin:0 0 8px!important;padding-bottom:8px!important}
+body main.page #zelimuWorkspaceDisplay #pm24_workspace.pm24-communication-active #pm24Content{display:flex!important;flex:1 1 auto;min-height:0;margin:0!important;overflow:hidden}
+body main.page #zelimuWorkspaceDisplay #pm24_workspace.pm24-communication-active #pm24Data{display:grid!important;grid-template-columns:minmax(300px,.78fr) minmax(0,1.22fr);gap:12px;margin:0!important;min-height:0;flex:1 1 auto;overflow:hidden}
+#pm24Data.cm-workspace>.analytics-panel{display:flex;flex-direction:column;min-width:0;min-height:0;margin:0;padding:14px;overflow:hidden}
+#pm24Data.cm-workspace>.cm-compose-panel{overflow-x:hidden;overflow-y:auto}
+.cm-panel-heading{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:4px}
+.cm-panel-heading h3{margin:0}
+.cm-context-grid,.cm-recipient-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
+.cm-compose-panel{gap:9px;overflow-y:auto;overscroll-behavior:contain}
+.cm-compose-panel [data-cm-target][hidden]{display:none!important}
+.cm-compose-panel label{display:flex;flex-direction:column;gap:4px;min-width:0;margin:0}
+.cm-compose-panel select,.cm-compose-panel textarea,.cm-compose-panel input:not([type="checkbox"]){width:100%;min-width:0;box-sizing:border-box}
+.cm-compose-panel .cm-consent-field{flex-direction:row;align-items:flex-start;gap:9px;line-height:1.4}
+.cm-compose-panel .cm-consent-field input{flex:0 0 16px;margin:2px 0 0}
+.cm-compose-panel select,.cm-compose-panel input:not([type="checkbox"]){min-height:42px}
+.cm-compose-panel textarea{resize:vertical;min-height:96px;max-height:190px}
+.cm-compose-panel .actions{position:sticky;bottom:0;z-index:2;flex:0 0 auto;margin:0;padding:10px 0 2px;background:linear-gradient(180deg,rgba(11,24,42,0),rgba(11,24,42,.96) 28%)}
+.cm-compose-panel .actions .btn{width:100%;min-height:48px;font-size:.95rem;letter-spacing:.04em}
+.cm-history-panel .cm-panel-heading{flex:0 0 auto}
+#cmHistory{flex:1 1 auto;min-height:0;overflow:auto;overscroll-behavior:contain}
+#cmHistory table{width:100%;table-layout:fixed}
+#cmHistory th,#cmHistory td{overflow-wrap:anywhere;vertical-align:top}
+#cmHistory .table-wrap{min-width:0}
+#cmHistory .record-class-group{background:#f5fbf7;border-color:#cfe4d6}
+#cmHistory .record-class-group>summary{color:#245b3d}
+#cmHistory .record-class-group>summary span{color:#496d56}
+#cmHistory .record-class-group[open]>summary{background:#e8f6ed;border-bottom-color:#cfe4d6}
+body main.page #zelimuWorkspaceDisplay #pm24Data.cm-workspace table tbody td{background:#f5fbf7!important;color:#244b36!important}
+body main.page #zelimuWorkspaceDisplay #pm24Data.cm-workspace table tbody tr:nth-child(even)>td{background:#eaf6ee!important}
+@media(max-width:1100px){
+ body main.page #zelimuWorkspaceDisplay #pm24_workspace.pm24-communication-active{height:auto!important;min-height:0!important;max-height:none!important;overflow:visible!important}
+ body main.page #zelimuWorkspaceDisplay #pm24_workspace.pm24-communication-active #pm24Content{display:block!important;flex:none;min-height:0;overflow:visible!important}
+ body main.page #zelimuWorkspaceDisplay #pm24_workspace.pm24-communication-active #pm24Data{grid-template-columns:minmax(0,1fr);grid-template-rows:none;flex:none;min-height:0;overflow:visible!important}
+ #pm24Data.cm-workspace>.analytics-panel{min-height:0;overflow:visible}
+ #cmHistory{flex:none;max-height:55dvh;overflow:auto}
+ .cm-compose-panel textarea{max-height:180px}
+}
+@media(max-width:900px){
+ #cmHistory .table-wrap{overflow:visible}
+ #cmHistory table,#cmHistory tbody{display:block;min-width:0}
+ #cmHistory thead{display:none}
+ #cmHistory tbody{display:grid;gap:8px}
+ #cmHistory tr{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;padding:9px;border:1px solid #d5e7db;border-radius:10px}
+ #cmHistory td{display:block;min-width:0;padding:5px;border:0!important;background:transparent!important}
+ #cmHistory td::before{content:attr(data-label);display:block;margin-bottom:3px;color:#62776b;font-size:.72rem;font-weight:700}
+ #cmHistory td[data-label="Message"],#cmHistory td[data-label="Action"]{grid-column:1/-1}
+ #cmHistory td[data-label="Action"] .btn{width:100%;min-height:40px;white-space:normal}
+}
+@media(max-width:700px){
+ body main.page #zelimuWorkspaceDisplay #pm24_workspace.pm24-communication-active{padding:10px!important}
+ .cm-context-grid,.cm-recipient-grid{grid-template-columns:minmax(0,1fr);gap:8px}
+ .cm-compose-panel .actions .btn{width:100%}
+ .cm-history-panel .cm-panel-heading{align-items:flex-start}
+}
+@media(max-width:400px){
+ .cm-context-grid{grid-template-columns:minmax(0,1fr)}
+ .cm-panel-heading{align-items:flex-start}
+ .cm-history-panel .cm-panel-heading .btn{padding:8px;font-size:.78rem}
+}

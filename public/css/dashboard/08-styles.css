@@ -1,0 +1,7 @@
+/* ZELIMU STAFF MANAGEMENT V2 */
+#people #zelimuStaffHubV2{height:auto!important;min-height:0!important}
+#people .zelimu-staff-fields-v2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 16px;margin:12px 0}
+#people .zelimu-staff-fields-v2 label{display:block;font-weight:600;font-size:13px}
+#people .zelimu-staff-fields-v2 input,#people .zelimu-staff-fields-v2 select{box-sizing:border-box;width:100%;height:40px;min-height:40px;margin-top:4px;padding:7px 10px}
+#people #zelimuStaffTabsV2 button[aria-pressed="true"]{outline:2px solid #16834a}
+@media(max-width:750px){#people .zelimu-staff-fields-v2{grid-template-columns:1fr}}

@@ -1,0 +1,98 @@
+/* Command Centre content area */
+.zelimu-command-v1 {
+  display:block!important;
+  width:100%!important;
+  max-width:100%!important;
+  margin:12px 0 20px!important;
+  padding:0!important;
+  background:transparent!important;
+  border:0!important;
+  box-shadow:none!important;
+}
+
+/* Compact dashboard heading */
+.zelimu-command-v1 .zelimu-command-top {
+  padding:14px 18px!important;
+  margin-bottom:12px!important;
+  border-radius:12px!important;
+  background:#fff!important;
+}
+
+.zelimu-command-v1 .zelimu-command-top h2 {
+  font-size:clamp(23px,2vw,30px)!important;
+  line-height:1.2!important;
+  margin:5px 0!important;
+  color:#063d32!important;
+}
+
+/* Six KPI cards in one row on large screens */
+.zelimu-command-v1 .zelimu-command-grid {
+  display:grid!important;
+  grid-template-columns:repeat(6,minmax(0,1fr))!important;
+  gap:10px!important;
+  margin:0 0 12px!important;
+}
+
+.zelimu-command-v1 .zelimu-command-grid button {
+  min-width:0!important;
+  min-height:120px!important;
+  padding:12px!important;
+  border-radius:12px!important;
+  display:flex!important;
+  flex-direction:column!important;
+  align-items:flex-start!important;
+  justify-content:space-between!important;
+  text-align:left!important;
+}
+
+.zelimu-command-v1 .zelimu-command-grid strong {
+  font-size:13px!important;
+}
+
+.zelimu-command-v1 .zelimu-command-grid small {
+  font-size:11px!important;
+  line-height:1.35!important;
+}
+
+/* Operational panels */
+.zelimu-command-v1 .zelimu-command-panels {
+  display:grid!important;
+  grid-template-columns:repeat(2,minmax(0,1fr))!important;
+  gap:12px!important;
+}
+
+.zelimu-command-v1 .zcc-panel {
+  min-width:0!important;
+  padding:16px!important;
+  border-radius:12px!important;
+  background:#fff!important;
+  box-shadow:0 2px 10px rgba(0,50,35,.05)!important;
+}
+
+.zelimu-command-v1 .zcc-panel h3 {
+  font-size:15px!important;
+  margin:0 0 8px!important;
+}
+
+/* Responsive layout */
+@media(max-width:1450px) {
+  .zelimu-command-v1 .zelimu-command-grid {
+    grid-template-columns:repeat(3,minmax(0,1fr))!important;
+  }
+}
+
+@media(max-width:950px) {
+  .zelimu-command-v1 .zelimu-command-grid {
+    grid-template-columns:repeat(2,minmax(0,1fr))!important;
+  }
+
+  .zelimu-command-v1 .zelimu-command-panels {
+    grid-template-columns:1fr!important;
+  }
+}
+
+@media(max-width:500px) {
+  .zelimu-command-v1 .zelimu-command-grid {
+    grid-template-columns:1fr!important;
+  }
+}

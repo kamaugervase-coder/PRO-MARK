@@ -1,0 +1,20 @@
+/* ZELIMU CBC complete school workflow navigation */
+.pm-workflow-intro{background:linear-gradient(135deg,#f7fbff 0%,#fffaf0 52%,#f5fff9 100%);border:1px solid rgba(23,54,93,.16);box-shadow:0 12px 34px rgba(23,54,93,.08)}
+.pm-workflow-groups{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:14px;margin-top:14px}
+.pm-workflow-group{border:1px solid rgba(23,54,93,.16);border-radius:16px;padding:16px;background:#fff;box-shadow:0 7px 22px rgba(15,23,42,.05)}
+.pm-workflow-group h3{margin:0 0 10px;font-size:1rem;display:flex;align-items:center;gap:9px}
+.pm-workflow-group h3 .wf-icon{width:30px;height:30px;display:grid;place-items:center;border-radius:9px;background:#17365D;color:#fff}
+.pm-workflow-group p{margin:0 0 10px;color:#64748b;font-size:.84rem;line-height:1.45}
+.pm-workflow-links{display:flex;flex-wrap:wrap;gap:7px}
+.pm-workflow-link{appearance:none;border:1px solid #cbd5e1;background:#fff;border-radius:999px;padding:7px 10px;font-size:.78rem;font-weight:800;color:#17365D;cursor:pointer}
+.pm-workflow-link:hover{border-color:#17365D;background:#f4f8fc}
+.pm-workflow-link.future{border-style:dashed;color:#64748b;background:#f8fafc;cursor:default}
+.pm-workflow-status{margin-top:14px;padding:11px 13px;border-radius:12px;background:#f8fafc;border-left:4px solid #d9a441;font-size:.84rem}
+.pm-section-kicker{font-size:.72rem;text-transform:uppercase;letter-spacing:.09em;font-weight:900;color:#64748b}
+@media(max-width:650px){.pm-workflow-groups{grid-template-columns:1fr}.pm-workflow-group{padding:14px}.pm-workflow-link{padding:8px 10px}}
+.pm-dropdown-panel{display:none!important;margin:12px 0 0;border:2px solid rgba(23,54,93,.16);border-radius:18px;background:#fff;box-shadow:0 12px 30px rgba(15,23,42,.10);overflow:hidden}
+.pm-dropdown-panel.nav-active{display:block!important;animation:pmDrop .16s ease-out}
+.pm-dropdown-panel .section-title{padding:14px 16px;background:linear-gradient(135deg,#f8fafc,#eef4fb);border-bottom:1px solid rgba(23,54,93,.10)}
+.pm-dropdown-panel .analytics-dashboard{padding:14px;max-height:62vh;overflow:auto}
+.pm-admin-menu button.active{box-shadow:0 0 0 3px rgba(217,164,65,.18),0 6px 16px rgba(23,54,93,.12);transform:translateY(-1px)}
+@keyframes pmDrop{from{opacity:0;transform:translateY(-5px)}to{opacity:1;transform:translateY(0)}}

@@ -1,0 +1,17 @@
+/* ZELIMU FINAL SIDEBAR COLOUR OVERRIDE */
+body .pm-workflow-intro #navTabs .pm-module-group > h3,
+body .pm-workflow-intro #navTabs .pm-module-group:nth-child(n) > h3,
+body #navTabs .pm-module-group:nth-child(n) > h3 {
+    background: #07513e !important;
+    background-color: #07513e !important;
+    background-image: none !important;
+    color: #ffffff !important;
+    border-color: #176c53 !important;
+    border-left: 4px solid #e0b344 !important;
+    opacity: 1 !important;
+}
+
+body #navTabs .pm-module-group > h3:hover {
+    background: #09684e !important;
+    background-color: #09684e !important;
+}

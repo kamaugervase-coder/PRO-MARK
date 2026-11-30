@@ -1,0 +1,40 @@
+body main.page > header {
+    min-height: 64px !important;
+    padding: 10px 16px !important;
+    gap: 12px !important;
+}
+
+body main.page > header .header-actions {
+    gap: 8px !important;
+}
+
+body main.page > header .header-actions button {
+    min-height: 36px !important;
+    padding: 7px 12px !important;
+    font-size: 12px !important;
+    line-height: 1.2 !important;
+    border-radius: 8px !important;
+}
+
+body main.page > header #who {
+    display: inline-flex !important;
+    max-width: 190px;
+    font-size: 12px !important;
+    line-height: 1.35 !important;
+    overflow-wrap: anywhere;
+}
+
+body main.page > header #schoolTitle {
+    font-size: 14px !important;
+    line-height: 1.3 !important;
+}
+
+body main.page > header .pm-brand img {
+    width: 44px !important;
+    height: 44px !important;
+}
+
+/* Hide only the redundant legacy hero */
+body main.page > .portal-hero {
+    display: none !important;
+}
