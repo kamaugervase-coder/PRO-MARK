@@ -1,6 +1,15 @@
 /* ZELIMU CBC — dashboard startup hook.
    The dark "Gold Command Centre" decorations (animated greeting, sparklines and
    the report-card showcase banner) were retired because they made the light
-   portal hard to read. This file is kept so the page's script order is
-   unchanged; it intentionally adds nothing to the dashboard. */
-(function () { 'use strict'; })();
+   portal hard to read. This file now only loads small add-ons for the portal. */
+(function () {
+  'use strict';
+  var version = '1';
+  var css = document.createElement('link');
+  css.rel = 'stylesheet';
+  css.href = '/css/zelimu-fees-workspace.css?v=' + version;
+  document.head.appendChild(css);
+  var js = document.createElement('script');
+  js.src = '/js/zelimu-fees-workspace.js?v=' + version;
+  document.head.appendChild(js);
+})();

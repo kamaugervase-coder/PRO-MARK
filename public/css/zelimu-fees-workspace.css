@@ -1,0 +1,69 @@
+/* ZELIMU CBC - School Fees & Receipts workspace.
+   Readable light look: dark writing on light backgrounds, no glow or blur. */
+
+/* Show each workspace in full on the page instead of inside a short box that
+   scrolls separately. The messaging workspace keeps its own fixed layout. */
+#pm24_workspace:not(.pm24-communication-active) .analytics-dashboard{max-height:none!important;overflow:visible!important}
+
+#pm24Data.sfw>.analytics-panel{padding:0;border:0;background:none;box-shadow:none}
+#pm24Data.sfw>.analytics-panel>.section-title{display:none}
+#pm24Data.sfw .sfw-off{display:none!important}
+
+.sfw-tabs{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 16px;padding:0 0 12px;border-bottom:2px solid #cfe4d6}
+.sfw-tab{appearance:none;border:1.5px solid #b9d3c2;background:#fff;color:#163a27;font:inherit;font-weight:700;font-size:.95rem;padding:10px 16px;border-radius:999px;cursor:pointer;min-height:44px}
+.sfw-tab:hover{background:#e8f6ed}
+.sfw-tab.is-active{background:#17643b;border-color:#17643b;color:#fff}
+.sfw-tab:focus-visible,.sfw-action:focus-visible{outline:3px solid #0b3d24;outline-offset:2px}
+
+.sfw-note{margin:10px 0 0;color:#2f4a3a;font-size:.92rem}
+.sfw-home{margin-top:18px;padding:18px;border:1px solid #cfe4d6;border-radius:14px;background:#fff}
+.sfw-home h4{margin:0 0 12px;color:#12301f;font-size:1.05rem}
+.sfw-actions{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:12px}
+.sfw-action{appearance:none;display:flex;flex-direction:column;gap:6px;text-align:left;padding:14px 16px;border:1.5px solid #b9d3c2;border-radius:12px;background:#f5fbf7;color:#12301f;font:inherit;cursor:pointer;min-height:92px}
+.sfw-action:hover{background:#e8f6ed;border-color:#17643b}
+.sfw-action strong{font-size:1rem;color:#0f4a2b}
+.sfw-action span{font-size:.88rem;color:#33503f;font-weight:500}
+.sfw-flow{margin:14px 0 0;color:#2f4a3a;font-size:.9rem}
+
+#pm24Data.sfw .card-subsection{margin:0 0 16px;background:#fff;border:1px solid #cfe4d6;border-radius:14px;padding:18px}
+#pm24Data.sfw .card-subsection h3,#pm24Data.sfw .card-subsection h4{color:#12301f}
+#pm24Data.sfw .analytics-kpis{grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr))}
+#pm24Data.sfw .analytics-kpi strong{white-space:nowrap;font-size:1.15rem}
+#pm24Data.sfw .sf-form-grid,#pm24Data.sfw .sf-payment-form{align-items:start}
+#pm24Data.sfw .sf-form-grid>label,#pm24Data.sfw .sf-payment-form>label{justify-content:flex-start;color:#12301f;font-weight:600}
+#pm24Data.sfw .sf-form-grid input,#pm24Data.sfw .sf-form-grid select,#pm24Data.sfw .sf-payment-form input,#pm24Data.sfw .sf-payment-form select{height:46px;margin:0}
+#pm24Data.sfw .sf-payment-form>button[type=submit]{align-self:end;height:46px}
+#pm24Data.sfw .table-wrap{overflow-x:auto;max-width:100%}
+.sfw-row-actions{display:flex;flex-wrap:wrap;gap:6px}
+.sfw-row-actions .btn{white-space:nowrap}
+.sfw-links{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+
+@media (max-width:640px){
+  .sfw-tabs{flex-wrap:nowrap;overflow-x:auto;padding-bottom:10px}
+  .sfw-tab{flex:0 0 auto}
+  #pm24Data.sfw .card-subsection,.sfw-home{padding:14px}
+}
+
+/* Tables and class groups across the portal: dark writing on light rows
+   (replaces the old dark navy rows with pale writing). */
+body main.page #zelimuWorkspaceDisplay table:not(.merit-sheet):not(.zrc-table):not(.zrc-matrix) tbody td{background:#fff!important;color:#12301f!important}
+body main.page #zelimuWorkspaceDisplay table:not(.merit-sheet):not(.zrc-table):not(.zrc-matrix) tbody tr:nth-child(even)>td{background:#f1f8f3!important}
+.record-class-group{background:#fff;border:1px solid #cfe4d6}
+.record-class-group>summary{color:#12301f;background:#eef7f1}
+.record-class-group>summary::marker{color:#17643b}
+.record-class-group>summary span{color:#33503f}
+.record-class-group[open]>summary{background:#e2f1e7;border-bottom:1px solid #cfe4d6}
+
+.sfw-tab,.sfw-action{transition:none}
+.sfw-row-actions .btn{padding:7px 10px;font-size:.78rem;min-height:0}
+#pm24Data.sfw #sfAssignBtn{margin-top:12px}
+#pm24Data.sfw .sf-archived{opacity:1}
+#pm24Data.sfw .sf-archived td{color:#4a5a50!important;font-style:italic}
+
+/* Keep every workspace inside the screen width; wide tables scroll sideways
+   inside their own frame instead of pushing the page off the screen. */
+#pm24_workspace:not(.pm24-communication-active) .analytics-dashboard{grid-template-columns:minmax(0,1fr)}
+#pm24_workspace:not(.pm24-communication-active) .analytics-dashboard>*{min-width:0;max-width:100%}
+#pm24Data.sfw .analytics-kpis>*,#pm24Data.sfw .card-subsection,#pm24Data.sfw .table-wrap{min-width:0}
+#pm24Data.sfw .table-wrap{border-color:#cfe4d6!important}
+#pm24Data.sfw .grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr))}
