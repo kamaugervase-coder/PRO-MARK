@@ -2,7 +2,7 @@ const express=require('express');
 const crypto=require('crypto');
 const db=require('../db');
 const {authenticate,roles,schoolBoundary}=require('../middleware/auth');
-const {allocateAvailablePayments,money}=require('../services/school-finance-ledger');
+const {allocateAvailablePayments,money,autoPaymentReference}=require('../services/school-finance-ledger');
 const {validateExpenseInput,assertTransition}=require('../services/school-finance-expenses');
 const {deliverSms}=require('./communications');
 const {notifyPaymentGuardians:notifySavedPaymentGuardians}=require('../services/school-finance-notifications');
@@ -236,7 +236,7 @@ router.post('/:schoolId/payments',schoolBoundary,roles(...FINANCE_ACCESS),async(
   const receipt=`ZFC-${new Date().getUTCFullYear()}-${crypto.randomBytes(8).toString('hex').toUpperCase()}`;
   await c.query('BEGIN');
   const learner=(await c.query('SELECT id FROM learners WHERE id=$1 AND school_id=$2 FOR UPDATE',[b.learner_id,sid])).rows[0];if(!learner)throw Object.assign(new Error('Learner does not belong to this school.'),{status:400});
-  const reference=String(b.reference||'').trim(),fingerprint=reference.toLowerCase();
+  const reference=String(b.reference||'').trim()||autoPaymentReference(method,receipt),fingerprint=reference.toLowerCase();
   if(reference){
    await c.query(`SELECT pg_advisory_xact_lock(hashtextextended($1,0))`,[`school-fee-reference:${sid}:${fingerprint}`]);
    const duplicate=(await c.query(`SELECT receipt_no FROM school_fee_payments WHERE school_id=$1 AND lower(btrim(reference))=$2 LIMIT 1`,[sid,fingerprint])).rows[0];

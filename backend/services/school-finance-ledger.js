@@ -62,4 +62,10 @@ async function allocateAvailablePayments(client,schoolId,learnerId){
  return {allocated,allocationsByPayment};
 }
 
-module.exports={allocateAvailablePayments,money};
+// When the bursar leaves the transaction code blank, the payment gets its own reference
+// built from the payment method and the receipt's unique code, e.g. CASH-9F2A61C04B7D.
+function autoPaymentReference(method,receiptNo){
+ const code=String(receiptNo||'').split('-').pop().slice(-12).toUpperCase();
+ return `${String(method||'CASH').toUpperCase()}-${code}`;
+}
+module.exports={autoPaymentReference,allocateAvailablePayments,money};

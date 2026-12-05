@@ -57,3 +57,9 @@ test('retains prepaid credit when no charges are outstanding',async()=>{
  assert.equal(result.allocated,0);
  assert.equal(result.allocationsByPayment.size,0);
 });
+
+test('creates a payment reference automatically from the method and receipt code',()=>{
+ const {autoPaymentReference}=require('../backend/services/school-finance-ledger');
+ assert.equal(autoPaymentReference('CASH','ZFC-2026-0011223344AABBCC'),'CASH-223344AABBCC');
+ assert.equal(autoPaymentReference('mpesa','ZFC-2026-FFEEDDCCBBAA9988'),'MPESA-DDCCBBAA9988');
+});
