@@ -4,11 +4,13 @@
    portal hard to read. This file now only loads small add-ons for the portal. */
 (function () {
   'use strict';
-  var version = '1';
-  var css = document.createElement('link');
-  css.rel = 'stylesheet';
-  css.href = '/css/zelimu-fees-workspace.css?v=' + version;
-  document.head.appendChild(css);
+  var version = '3';
+  ['zelimu-fees-workspace', 'zelimu-official-theme'].forEach(function (name) {
+    var css = document.createElement('link');
+    css.rel = 'stylesheet';
+    css.href = '/css/' + name + '.css?v=' + version;
+    document.head.appendChild(css);
+  });
   var js = document.createElement('script');
   js.src = '/js/zelimu-fees-workspace.js?v=' + version;
   document.head.appendChild(js);

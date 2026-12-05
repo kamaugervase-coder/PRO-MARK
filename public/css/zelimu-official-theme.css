@@ -1,0 +1,149 @@
+/* ZELIMU CBC - Official portal colours.
+   Deep green frame, navy headings, soft tinted page and a thin gold rule.
+   Writing stays solid and high-contrast: dark on light surfaces, white on the
+   solid dark green/navy bands. No glow, blur, gradients on text or animation.
+   Styling only: no markup, script, route or data flow is changed. */
+
+:root{
+  --zo-page:#dde7e2;
+  --zo-card:#f9fbfa;
+  --zo-green:#0b5d43;
+  --zo-green-deep:#053c30;
+  --zo-navy:#14304d;
+  --zo-navy-deep:#0d2238;
+  --zo-gold:#c9a227;
+  --zo-ink:#12261e;
+  --zo-ink-2:#33473f;
+  --zo-line:#b9cdc4;
+}
+
+/* ---------- Page ---------- */
+html body,
+html body:has(.z7){background:var(--zo-page)!important}
+html body .z7 .z7-workspace{background:var(--zo-page)!important}
+
+/* ---------- Top bar: solid dark green with a gold rule ---------- */
+html body .z7 .z7-toolbar{
+  background:var(--zo-green-deep)!important;
+  border-bottom:3px solid var(--zo-gold)!important;
+}
+html body .z7 .z7-toolbar,
+html body .z7 .z7-toolbar .z7-school-label,
+html body .z7 .z7-toolbar .z7-user,
+html body .z7 .z7-toolbar #z7User{color:#fff!important}
+html body .z7 .z7-toolbar .z7-user small,
+html body .z7 .z7-toolbar #z7Role{color:#d9ece4!important}
+html body .z7 .z7-toolbar .z7-bell{color:#fff!important;background:#0e6a4c!important;border:1px solid #2a9a75!important}
+html body .z7 .z7-toolbar select.z7-pick,
+html body .z7 .z7-toolbar .z7-search{background:#fff!important;color:var(--zo-ink)!important;border:1px solid #fff!important}
+html body .z7 .z7-toolbar .z7-signout{background:#fff!important;color:#8f1717!important;border:1px solid #fff!important;font-weight:800!important}
+html body .z7 .z7-toolbar .z7-avatar{background:var(--zo-gold)!important;color:#1d1a05!important;border:2px solid #fff!important}
+html body .z7 .z7-toolbar .z7-mobile-menu-toggle{background:#fff!important;color:var(--zo-green-deep)!important;border:1px solid #fff!important}
+
+/* ---------- Side menu ---------- */
+html body .z7 .z7-side{background:var(--zo-green-deep)!important;border-right:3px solid var(--zo-gold)!important}
+html body .z7 .z7-navhead{color:#f0d77a!important;opacity:1!important;font-weight:800!important;letter-spacing:.06em!important}
+html body .z7 .z7-nav button{color:#fff!important}
+html body .z7 .z7-nav button:hover{background:#0b4f3c!important}
+html body .z7 .z7-nav button.z7-current{background:var(--zo-green)!important;border-color:var(--zo-gold)!important;box-shadow:inset 4px 0 0 var(--zo-gold)!important}
+
+/* ---------- Page heading: navy band ---------- */
+html body .z7 .z7-heading{
+  background:var(--zo-navy)!important;
+  border-radius:12px!important;
+  border-left:6px solid var(--zo-gold)!important;
+  padding:18px 20px!important;
+  margin-bottom:16px!important;
+}
+html body .z7 .z7-heading h1,
+html body .z7 .z7-heading h1 em{color:#fff!important}
+html body .z7 .z7-heading p,
+html body .z7 .z7-heading #z7Subtitle,
+html body .z7 .z7-heading #z7LiveStatus,
+html body .z7 .z7-heading .z7-date{color:#dbe6f1!important}
+html body .z7 .z7-heading .z7-eyebrow{color:#f0d77a!important}
+html body .z7 .z7-heading .z7-hero-term{background:var(--zo-navy-deep)!important;border:1px solid #4a6585!important}
+html body .z7 .z7-heading .z7-hero-term span{color:#f0d77a!important}
+html body .z7 .z7-heading .z7-hero-term b{color:#fff!important}
+html body .z7 .z7-heading .z7-refresh{background:#fff!important;color:var(--zo-navy)!important;border:1px solid #fff!important;font-weight:800!important}
+html body .z7 .z7-heading .z7-quick{background:var(--zo-gold)!important;color:#1d1a05!important;font-weight:800!important}
+
+html body .z7 .z7-sectiontitle{
+  color:var(--zo-navy)!important;
+  border-left:5px solid var(--zo-gold)!important;
+  padding-left:10px!important;
+  text-transform:uppercase!important;letter-spacing:.05em!important;font-size:13px!important;
+}
+
+/* ---------- Summary tiles: four official tints ---------- */
+html body .z7 .z7-kpi{
+  background:#e3f1ea!important;border:1px solid #9cc7b3!important;border-left:6px solid var(--zo-green)!important;
+  border-radius:10px!important;
+}
+html body .z7 .z7-kpi:nth-child(4n+2){background:#e2eaf4!important;border-color:#a3b8d1!important;border-left-color:var(--zo-navy)!important}
+html body .z7 .z7-kpi:nth-child(4n+3){background:#f6edd0!important;border-color:#d9c27a!important;border-left-color:#9a7a10!important}
+html body .z7 .z7-kpi:nth-child(4n+4){background:#f4e3e3!important;border-color:#d3a6a6!important;border-left-color:#8f1717!important}
+html body .z7 .z7-kpi:nth-child(4n+2) .z7-kpi-medal{background:var(--zo-navy)!important}
+html body .z7 .z7-kpi:nth-child(4n+3) .z7-kpi-medal{background:#7a5f0a!important}
+html body .z7 .z7-kpi:nth-child(4n+4) .z7-kpi-medal{background:#8f1717!important}
+html body .z7 .z7-kpi-name{color:var(--zo-ink-2)!important}
+html body .z7 .z7-kpi-number{color:var(--zo-ink)!important}
+html body .z7 .z7-kpi-note{color:#3b4d46!important}
+
+/* ---------- Panels: tinted card with a navy title band ---------- */
+html body .z7 .z7-panel{
+  background:var(--zo-card)!important;border:1px solid var(--zo-line)!important;
+  border-radius:12px!important;padding:0 14px 14px!important;overflow:hidden!important;
+}
+html body .z7 .z7-panelhead{
+  background:var(--zo-navy)!important;margin:0 -14px 12px!important;padding:10px 14px!important;
+  border-bottom:3px solid var(--zo-gold)!important;align-items:center!important;
+}
+html body .z7 .z7-panelhead h2{color:#fff!important}
+html body .z7 .z7-panelhead button.z7-link,
+html body .z7 .z7-panel .z7-panelhead .z7-link{color:#fff!important;text-decoration:underline!important}
+html body .z7 .z7-panelhead .z7-chart-context,
+html body .z7 .z7-panelhead small,
+html body .z7 .z7-panelhead span{color:#dbe6f1!important}
+html body .z7 .z7-panelhead select{background:#fff!important;color:var(--zo-ink)!important;border:1px solid #fff!important}
+html body .z7 .z7-tabs button{background:#dfe8e4!important;color:var(--zo-ink)!important;border:1px solid var(--zo-line)!important}
+html body .z7 .z7-tabs button.selected,
+html body .z7 .z7-tabs button[aria-selected="true"]{background:var(--zo-green)!important;color:#fff!important;border-color:var(--zo-green)!important}
+html body .z7 .z7-panelhead .z7-tabs button.selected,
+html body .z7 .z7-panelhead .z7-tabs button[aria-selected="true"]{background:var(--zo-gold)!important;color:#1d1a05!important;border-color:var(--zo-gold)!important}
+html body .z7 .z7-table thead th{background:var(--zo-green-deep)!important;color:#fff!important}
+
+/* ---------- Module shortcuts ---------- */
+html body .z7 .z7-shortcut{
+  background:var(--zo-card)!important;border:1px solid var(--zo-line)!important;
+  border-top:4px solid var(--zo-green)!important;border-radius:10px!important;
+}
+html body .z7 .z7-shortcut:hover,
+html body .z7 .z7-shortcut:focus-visible{background:#e3f1ea!important;border-color:var(--zo-green)!important}
+html body .z7 .z7-shortcut-medal{background:var(--zo-navy)!important}
+
+/* ---------- Inner pages (learners, fees, results ...) ---------- */
+body main.page #zelimuWorkspaceDisplay .analytics-panel,
+body main.page #zelimuWorkspaceDisplay .card,
+body main.page #zelimuWorkspaceDisplay .card-subsection,
+#pm24Data.sfw .card-subsection,
+.sfw-home{background:var(--zo-card)!important;border-color:var(--zo-line)!important}
+#pm24Data.sfw>.analytics-panel{background:none!important}
+body main.page #zelimuWorkspaceDisplay .section-title{color:var(--zo-navy)!important}
+body main.page #zelimuWorkspaceDisplay table:not(.merit-sheet):not(.zrc-table):not(.zrc-matrix) thead th{
+  background:var(--zo-navy)!important;color:#fff!important;border-color:#30506f!important;
+}
+body main.page #zelimuWorkspaceDisplay table:not(.merit-sheet):not(.zrc-table):not(.zrc-matrix) tbody td{background:#fbfdfc!important;border-color:#cfdcd6!important}
+body main.page #zelimuWorkspaceDisplay table:not(.merit-sheet):not(.zrc-table):not(.zrc-matrix) tbody tr:nth-child(even)>td{background:#e9f2ee!important}
+body main.page #zelimuWorkspaceDisplay .analytics-kpi{background:#e3f1ea!important;border:1px solid #9cc7b3!important;border-left:5px solid var(--zo-green)!important;color:var(--zo-ink)!important}
+body main.page #zelimuWorkspaceDisplay .analytics-kpi *{color:var(--zo-ink)!important}
+.sfw-tabs{border-bottom-color:var(--zo-gold)}
+.sfw-tab.is-active{background:var(--zo-navy);border-color:var(--zo-navy)}
+.sfw-action{background:#eef5f1;border-top:4px solid var(--zo-green)}
+.record-class-group>summary{background:#e3f1ea}
+
+/* ---------- Finishing touches ---------- */
+html,html body main.page,html body .z7{background-color:var(--zo-page)!important}
+html body .z7 .z7-toolbar .z7-school-label,
+html body .z7 .z7-toolbar .z7-school-label *{background:#fff!important;color:var(--zo-ink)!important;border-color:#fff!important}
+html body .z7 .z7-shortcut-medal{background:#e2eaf4!important;border:1px solid #a3b8d1!important}
