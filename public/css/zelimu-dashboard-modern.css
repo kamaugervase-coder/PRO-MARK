@@ -65,3 +65,7 @@ body:has(.z7) .z7 button:focus-visible,body:has(.z7) .z7 input:focus-visible,bod
 @media(max-width:1000px){body:has(.z7) .z7 .z7-shortcuts{grid-template-columns:repeat(2,minmax(0,1fr))!important}}
 @media(max-width:750px){body:has(.z7) .z7 .z7-workspace{padding:16px!important}body:has(.z7) .z7 .z7-heading{padding:20px!important}body:has(.z7) .z7 .z7-heading h1{font-size:24px!important}body:has(.z7) .z7 .z7-heading-right{justify-content:flex-start!important;flex-wrap:wrap!important}body:has(.z7) .z7 .z7-date{width:100%!important;text-align:left!important}body:has(.z7) .z7 .z7-kpis{grid-template-columns:repeat(2,minmax(0,1fr))!important}body:has(.z7) .z7 .z7-kpi{padding:14px!important;flex-direction:column!important;gap:10px!important}body:has(.z7) .z7 .z7-kpi-number{font-size:23px!important}body:has(.z7) .z7 .z7-finance{flex-wrap:wrap!important}}
 @media(prefers-reduced-motion:reduce){body:has(.z7) .z7 *{animation:none!important;transition:none!important}}
+
+/* Long shortcut captions must wrap within their mobile grid tracks. */
+body:has(.z7) .z7 .z7-shortcut-meta{min-width:0!important;flex:1!important}
+body:has(.z7) .z7 .z7-shortcut-meta small{display:block!important;white-space:normal!important;overflow-wrap:anywhere!important}
