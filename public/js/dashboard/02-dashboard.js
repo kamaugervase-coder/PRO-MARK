@@ -277,7 +277,6 @@ function enterZelimuModuleView(){
   close.hidden=false;
 }
 function showSection(id){
-  enterZelimuModuleView();
   document.getElementById('zelimuAdmissionsWorkspaceV2')?.classList.remove('nav-active');
   // The 24-module navigation has its own controller (openPM24). Never let
   // the legacy section controller reinterpret pm24_1..pm24_24 as teacherMarking.
@@ -289,8 +288,9 @@ function showSection(id){
     return;
   }
   const selected=$(target);
-  if(target==='biometrics'){fillBiometricPeople();loadBiometrics();}
   if(!selected || selected.classList.contains('role-hidden')) return;
+  enterZelimuModuleView();
+  if(target==='biometrics'){fillBiometricPeople();loadBiometrics();}
   if(target==='resultsCentre'&&window.ZRC)window.ZRC.activate();
   MANAGED_SECTIONS.forEach(sectionId=>{
     const el=$(sectionId);
@@ -2233,7 +2233,6 @@ function zelimuUnusedAdmissionsV1(){
  if(form){form.querySelector('h3').textContent='Register new learner · Admissions';form.scrollIntoView({block:'start'});}
 }
 async function openPM24(n){
- enterZelimuModuleView();
  if(n===3||n===4){
    zelimuOpenPeopleMode(n===3?'teacher':'learner');
    return;
@@ -2242,6 +2241,7 @@ async function openPM24(n){
  if(n===12){showSection('resultsCentre');if(window.ZRC)window.ZRC.open('merit');return;}
 
  const m=PM24[n];if(!m)return;
+ enterZelimuModuleView();
  const panel=$('pm24_workspace'),isCommunication=n===15;
  panel?.classList.toggle('pm24-communication-active',isCommunication);
  // Keep the module workspace in the central display, never inside the sidebar.

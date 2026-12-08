@@ -44,11 +44,15 @@ test('opening modules jumps to the complete workspace without smooth-scroll dela
 
 test('dashboard loads the instant academic period and opens modules as full-screen workspaces',()=>{
   const modernStyles=fs.readFileSync(path.join(__dirname,'../public/css/zelimu-dashboard-modern.css'),'utf8');
-  assert.match(dashboard,/\/js\/zelimu-instant-period\.js\?v=20261208/);
+  assert.match(dashboard,/\/js\/zelimu-instant-period\.js\?v=20261208-period2/);
   assert.match(dashboard,/function enterZelimuModuleView\(\)[\s\S]*document\.body\?\.classList\.add\('z7-module-open'\)/);
+  assert.match(approvedDashboard,/id="z7PeriodSummary"[^>]*role="status"/);
+  assert.match(approvedDashboard,/Selected: \$\{year\} · \$\{term\}/);
+  assert.match(approvedDashboard,/zelimu:academic-period-updated',event=>\{[\s\S]*load\(\)/);
   assert.match(modernStyles,/body\.z7-module-open #zelimuWorkspaceDisplay\{[\s\S]*position:fixed!important/);
   assert.match(modernStyles,/body\.z7-module-open #zelimuWorkspaceDisplay > \.nav-managed-section\.nav-active\{[\s\S]*min-height:100dvh!important/);
   assert.match(modernStyles,/color:#fff!important;[\s\S]*text-shadow:0 1px 2px/);
+  assert.match(modernStyles,/\.z7-kpi:nth-child\(4\)\{--g1:#875900;--g2:#704900\}/);
 });
 
 test('command-centre finance uses a compact role-protected summary endpoint',()=>{

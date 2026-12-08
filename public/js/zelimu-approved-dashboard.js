@@ -80,7 +80,7 @@ function make(){
  if(!host||host.querySelector('.z7'))return;
  let dashboardNotices=[];
  const sidebar=`<aside class="z7-side" id="z7Navigation" aria-label="Primary navigation"><div class="z7-brand"><span class="z7-logo z7-rotating-logo" title="ZELIMU CBC Engine"><svg class="z7-seal-svg" viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg"><circle cx="24" cy="24" r="22" stroke="url(#z7GoldGrad)" stroke-width="2" stroke-dasharray="4 2"/><circle cx="24" cy="24" r="18" fill="rgba(8,19,34,0.9)" stroke="rgba(240,196,101,0.5)" stroke-width="1.2"/><circle cx="24" cy="4" r="2.5" fill="#f0c465" filter="drop-shadow(0 0 4px #f0c465)"/><circle cx="44" cy="24" r="2" fill="#38bdf8" filter="drop-shadow(0 0 4px #38bdf8)"/><circle cx="24" cy="44" r="2.5" fill="#4ade80" filter="drop-shadow(0 0 4px #4ade80)"/><circle cx="4" cy="24" r="2" fill="#fb7185" filter="drop-shadow(0 0 4px #fb7185)"/><path d="M24 13L37 19.5L24 26L11 19.5L24 13Z" fill="url(#z7GoldGrad)" stroke="#fff" stroke-width="0.8"/><path d="M16 22.5V29C16 32 20 34.5 24 34.5C28 34.5 32 32 32 29V22.5" stroke="#f0c465" stroke-width="1.6" stroke-linecap="round"/><path d="M34 21V29" stroke="#38bdf8" stroke-width="1.6" stroke-linecap="round"/><circle cx="34" cy="30" r="1.5" fill="#38bdf8"/><defs><linearGradient id="z7GoldGrad" x1="11" y1="13" x2="37" y2="34.5" gradientUnits="userSpaceOnUse"><stop stop-color="#fff8db"/><stop offset="0.5" stop-color="#f0c465"/><stop offset="1" stop-color="#b8862f"/></linearGradient></defs></svg></span><div><strong>ZELIMU CBC</strong><small>Smart Schools. Brighter Futures.</small></div></div><button class="z7-mobile-menu-close" id="z7MenuClose" type="button" aria-controls="z7Navigation">Close menu</button>${nav.map(([head,items],i)=>`${i?`<div class="z7-navhead">${head}</div>`:''}<nav class="z7-nav">${items.map(([ic,name,target])=>`<button type="button" class="${target==='home'?'z7-current':''}" data-z7-target="${target}"><span class="zi">${ic}</span><span>${name}</span>${target!=='home'?'<span class="chev">›</span>':''}</button>`).join('')}</nav>`).join('')}<div class="z7-side-foot"><strong>🎓 ZELIMU CBC</strong><span>v4.0.9</span></div></aside>`;
- const toolbar=`<div class="z7-toolbar"><div class="z7-pickers"><span class="z7-pick z7-school-label" title="Current school"><span class="zi">▣</span><span id="z7School">SCHOOL</span></span><select class="z7-pick" id="z7SchoolSelect" aria-label="Switch school" hidden></select><select class="z7-pick" id="z7YearSelect" aria-label="Academic year"><option value="">Academic year</option></select><select class="z7-pick" id="z7TermSelect" aria-label="Current term"><option value="">Current term</option></select><span id="z7PeriodStatus" role="status" aria-live="polite"></span></div><div class="z7-toolbar-right"><button class="z7-mobile-menu-toggle" id="z7MenuToggle" type="button" aria-controls="z7Navigation" aria-expanded="false">☰ Modules</button><input class="z7-search" id="z7Search" placeholder="Search learners, staff, modules, reports..." aria-label="Search modules"><button type="button" class="z7-bell" data-z7-target="announcements">♟</button><button type="button" class="z7-bell" data-z7-target="pm24_15">✉</button><div class="z7-user"><span class="z7-avatar">♙</span><span><span id="z7User">Signed-in user</span><small id="z7Role">School account</small></span></div><button type="button" id="z7SignOut" class="z7-signout">Sign Out</button></div></div>`;
+ const toolbar=`<div class="z7-toolbar"><div class="z7-pickers"><span class="z7-pick z7-school-label" title="Current school"><span class="zi">▣</span><span id="z7School">SCHOOL</span></span><select class="z7-pick" id="z7SchoolSelect" aria-label="Switch school" hidden></select><select class="z7-pick" id="z7YearSelect" aria-label="Academic year"><option value="">Academic year</option></select><select class="z7-pick" id="z7TermSelect" aria-label="Current term"><option value="">Current term</option></select><span id="z7PeriodSummary" class="z7-period-summary" role="status" aria-live="polite"></span><span id="z7PeriodStatus" role="status" aria-live="polite"></span></div><div class="z7-toolbar-right"><button class="z7-mobile-menu-toggle" id="z7MenuToggle" type="button" aria-controls="z7Navigation" aria-expanded="false">☰ Modules</button><input class="z7-search" id="z7Search" placeholder="Search learners, staff, modules, reports..." aria-label="Search modules"><button type="button" class="z7-bell" data-z7-target="announcements">♟</button><button type="button" class="z7-bell" data-z7-target="pm24_15">✉</button><div class="z7-user"><span class="z7-avatar">♙</span><span><span id="z7User">Signed-in user</span><small id="z7Role">School account</small></span></div><button type="button" id="z7SignOut" class="z7-signout">Sign Out</button></div></div>`;
  const actions=[['♟','New learner applications','admissions','admissions'],['▤','Outstanding fee balances','pm24_28','fees'],['♟','Leave requests (staff)','pm24_3','leave'],['▣','Open assessments','pm24_7','assessments'],['▰','Transport route requests','transport','transport'],['◈','Disciplinary reports','pm24_14','discipline']];
  const approvals=panel('Pending Approvals & Actions',actions.map(([ic,name,target,key])=>`<button type="button" class="z7-actionrow" data-z7-target="${target}"><span>${ic}</span><span>${name}</span><span class="z7-actioncount" id="z7Action-${key}">—</span><span>›</span></button>`).join(''),'pm24_2');
  const performance=panel('Academic Performance Trend',`<div class="z7-chart-context" id="z7PerformanceContext">Class averages from recorded marks</div>${chart('Loading verified assessment results…','z7PerformanceChart')}`,'pm24_10','Open Analytics');
@@ -234,6 +234,7 @@ function make(){
   const yearSources=()=>[$('reportYear'),$('resYear'),$('markYear'),$('anYear'),$('mYear')];
   const termSources=()=>[$('anTerm'),$('resTerm'),$('markTerm'),$('reportTerm'),$('mTerm')];
   const periodStatus=$('z7PeriodStatus');
+  const periodSummary=$('z7PeriodSummary');
   function copyOptions(source,dest,preserveCurrent=false){
    if(!source||!dest)return;
    const options=[...source.options];
@@ -264,12 +265,19 @@ function make(){
     if(termSelect?.dataset.periodTouched&&![...termSource.options].some(option=>option.value===termSelect.value))delete termSelect.dataset.periodTouched;
     copyOptions(termSource,termSelect,Boolean(termSelect?.dataset.periodTouched));
    }
+   updatePeriodSummary();
    const account=(()=>{try{return JSON.parse(localStorage.getItem('user')||'{}')}catch{return {}}})();
    const fullName=[account.first_name,account.middle_name,account.last_name].filter(Boolean).join(' ').trim();
    const displayName=fullName||account.name||account.email||$('who')?.textContent?.split(' · ')[0]||'Signed-in user';
    if($('z7User')&&$('z7User').textContent!==displayName)$('z7User').textContent=displayName;
    const roleLabel=String(account.role||'School account').replaceAll('_',' ');
    if($('z7Role')&&$('z7Role').textContent!==roleLabel)$('z7Role').textContent=roleLabel;
+  }
+  function updatePeriodSummary(){
+   if(!periodSummary)return;
+   const year=yearSelect?.selectedOptions?.[0]?.textContent?.trim();
+   const term=termSelect?.selectedOptions?.[0]?.textContent?.trim();
+   periodSummary.textContent=year&&yearSelect.value&&term&&termSelect.value?`Selected: ${year} · ${term}`:'Select an academic year and term';
   }
   schoolSelect?.addEventListener('change',()=>{
    if(!schoolSource)return;
@@ -281,6 +289,7 @@ function make(){
    yearSelect.dataset.periodTouched='true';
    if(termSelect)termSelect.dataset.periodTouched='true';
    if(periodStatus)periodStatus.textContent='Updating portal period…';
+   updatePeriodSummary();
    window.dispatchEvent(new CustomEvent('zelimu:academic-period-change',{detail:{
     yearId:yearSelect.value,
     termId:termSelect?.value||''
@@ -300,6 +309,7 @@ function make(){
     termSelect.value=String(detail.termId||'');
     termSelect.disabled=false;
    }
+   updatePeriodSummary();
    if(periodStatus)periodStatus.textContent='';
   });
   $('z7SignOut')?.addEventListener('click',()=>{
@@ -545,6 +555,10 @@ function make(){
   $('z7Refresh')?.addEventListener('click',load);
   $('z7YearSelect')?.addEventListener('change',()=>setTimeout(load,900));
   $('z7TermSelect')?.addEventListener('change',load);
+  window.addEventListener('zelimu:academic-period-updated',event=>{
+   const yearId=String(event.detail?.yearId||'');
+   if(yearId&&yearId===String($('z7YearSelect')?.value||''))load();
+  });
   setTimeout(load, 30);
   let attempts=0;
   const waitForPeriod=setInterval(()=>{

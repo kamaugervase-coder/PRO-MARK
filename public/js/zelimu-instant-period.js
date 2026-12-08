@@ -22,7 +22,7 @@
   function pickTerm(terms, today) {
     terms = terms || [];
     var started = terms.filter(function (r) { var a = day(r.start_date || r.opening_date); return a && a <= today; });
-    return terms.find(function (r) { return inside(r, today); }) || terms.find(isOn) ||
+    return terms.find(isOn) || terms.find(function (r) { return inside(r, today); }) ||
       started[started.length - 1] || terms[0] || null;
   }
   if (typeof module !== 'undefined' && module.exports) { module.exports = { pickYear: pickYear, pickTerm: pickTerm }; return; }
@@ -36,11 +36,14 @@
 
   function fill(select, rows, label, value, first) {
     if (!select || !rows.length) return;
-    var has = [].some.call(select.options, function (o) { return o.value === String(value); });
-    if (!has) {
+    var fingerprint = rows.map(function (row) { return String(row.id) + ':' + label(row); }).join('|');
+    if (select.dataset.periodFingerprint !== fingerprint) {
       select.replaceChildren.apply(select, [new Option(first, '')].concat(rows.map(function (r) { return new Option(label(r), r.id); })));
+      select.dataset.periodFingerprint = fingerprint;
     }
-    if (select.value !== String(value)) select.value = String(value);
+    var has = [].some.call(select.options, function (o) { return o.value === String(value); });
+    if (has) select.value = String(value);
+    else if (select.options.length > 1) select.selectedIndex = 1;
     select.disabled = false;
   }
   function show() {
@@ -72,14 +75,15 @@
     if (userChose || applied && ticks > 20 || ticks > 240) clearInterval(timer);
   }, 250);
 
-  var today = new Date().toISOString().slice(0, 10), base = '/api/school/' + encodeURIComponent(sid);
+  var now = new Date(), today = [now.getFullYear(), String(now.getMonth() + 1).padStart(2, '0'), String(now.getDate()).padStart(2, '0')].join('-');
+  var base = '/api/school/' + encodeURIComponent(sid);
   get(base + '/academic-years').then(function (years) {
     var year = pickYear(years, today); if (!year) return;
     return get(base + '/terms/' + encodeURIComponent(year.id)).then(function (terms) {
       var term = pickTerm(terms, today);
       var fresh = {
-        years: years.map(function (r) { return { id: r.id, year_label: r.year_label }; }),
-        terms: terms.map(function (r) { return { id: r.id, name: r.name, term_no: r.term_no }; }),
+        years: years.map(function (r) { return { id: r.id, year_label: r.year_label, status: r.status }; }),
+        terms: terms.map(function (r) { return { id: r.id, name: r.name, term_no: r.term_no, status: r.status }; }),
         yearId: year.id, termId: term ? term.id : ''
       };
       var changed = !want || String(want.yearId) !== String(fresh.yearId) || String(want.termId) !== String(fresh.termId);

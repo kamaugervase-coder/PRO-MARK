@@ -17,6 +17,12 @@ test('the term whose dates contain today is chosen', () => {
     { id: 3, term_no: 3, opening_date: '2026-08-31', closing_date: '2026-10-30' }];
   assert.strictEqual(pickTerm(terms, '2026-06-01').id, 2);
 });
+test('the term marked current in academic setup takes precedence over date inference', () => {
+  const terms = [
+    { id: 1, term_no: 1, status: 'ACTIVE', opening_date: '2026-01-05', closing_date: '2026-04-03' },
+    { id: 2, term_no: 2, status: 'PLANNED', opening_date: '2026-05-04', closing_date: '2026-08-07' }];
+  assert.strictEqual(pickTerm(terms, '2026-06-01').id, 1);
+});
 test('during a holiday the most recently opened term is chosen', () => {
   const terms = [
     { id: 1, term_no: 1, opening_date: '2026-01-05', closing_date: '2026-04-03' },
