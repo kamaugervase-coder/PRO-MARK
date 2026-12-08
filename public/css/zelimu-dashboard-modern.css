@@ -188,3 +188,52 @@ body.z7-module-open .z7-module-close{
     padding:14px!important;
   }
 }
+
+@keyframes z7-dashboard-skeleton{
+  to{background-position:-200% 0}
+}
+body:has(.z7) .z7 .z7-loading{
+  background:linear-gradient(90deg,#e9f0ec 20%,#f7faf8 45%,#e9f0ec 70%)!important;
+  background-size:200% 100%!important;
+  animation:z7-dashboard-skeleton 1.4s linear infinite;
+  border-radius:8px;
+}
+body:has(.z7) .z7 .z7-panel[aria-busy="true"]{
+  border-color:var(--zd-teal)!important;
+}
+body:has(.z7) .z7 button:focus-visible,
+body:has(.z7) .z7 select:focus-visible,
+body:has(.z7) .z7 input:focus-visible{
+  outline:3px solid #155e75!important;
+  outline-offset:3px!important;
+}
+@media(max-width:750px){
+  body:has(.z7) .z7-mobile-menu-open::before{
+    content:"";
+    position:fixed;
+    inset:0;
+    z-index:119;
+    background:rgb(8 28 23 / .58);
+  }
+  body:has(.z7) .z7.z7-mobile-menu-open .z7-side{
+    position:fixed!important;
+    inset:0 auto 0 0!important;
+    z-index:120!important;
+    width:min(88vw,360px)!important;
+    height:100dvh!important;
+    max-height:100dvh!important;
+    overflow-y:auto!important;
+    overscroll-behavior:contain!important;
+    box-shadow:12px 0 32px rgb(0 0 0 / .24)!important;
+  }
+  body:has(.z7) .z7-nav button,
+  body:has(.z7) .z7-mobile-menu-close{
+    min-height:44px!important;
+  }
+}
+@media(prefers-reduced-motion:reduce){
+  body:has(.z7) .z7 .z7-loading{
+    animation:none!important;
+    background-position:0 0!important;
+  }
+}

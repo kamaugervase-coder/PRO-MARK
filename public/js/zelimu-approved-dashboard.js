@@ -71,9 +71,9 @@ function metric(name,iconKey,id,target,note,hue='#f0c465'){
     </span>
   </button>`;
 }
-function panel(title,body,link='',label='View All'){return `<section class="z7-panel"><div class="z7-panelhead"><h2>${title}</h2>${link?button(label,link,'z7-link'):''}</div>${body}</section>`}
+function panel(title,body,link='',label='View All'){return `<section class="z7-panel" aria-busy="true"><div class="z7-panelhead"><h2>${title}</h2>${link?button(label,link,'z7-link'):''}</div>${body}</section>`}
 function placeholder(message){return `<div class="z7-empty">${esc(message)}</div>`}
-function chart(title,id){return `<div class="z7-chart-wrap"><div class="z7-chart-loading" id="${id}" role="status">${esc(title)}</div></div>`}
+function chart(title,id){return `<div class="z7-chart-wrap"><div class="z7-chart-loading z7-loading" id="${id}" role="status" aria-busy="true">${esc(title)}</div></div>`}
 function getSchool(){const s=$('schoolTitle')?.textContent?.trim()||'';return s&&!/workspace/i.test(s)?s.split(' · ')[0]:'School workspace'}
 function make(){
  const host=document.querySelector('.zelimu-command-v1')||document.querySelector('.zc-dashboard');
@@ -85,8 +85,8 @@ function make(){
  const approvals=panel('Pending Approvals & Actions',actions.map(([ic,name,target,key])=>`<button type="button" class="z7-actionrow" data-z7-target="${target}"><span>${ic}</span><span>${name}</span><span class="z7-actioncount" id="z7Action-${key}">—</span><span>›</span></button>`).join(''),'pm24_2');
  const performance=panel('Academic Performance Trend',`<div class="z7-chart-context" id="z7PerformanceContext">Class averages from recorded marks</div>${chart('Loading verified assessment results…','z7PerformanceChart')}`,'pm24_10','Open Analytics');
  const attendance=panel('Attendance by Class',`<div class="z7-chart-context" id="z7AttendanceContext">Attendance rate by class for the selected term</div>${chart('Loading class attendance…','z7AttendanceChart')}`,'pm24_13','Register');
- const activity=panel('Recent School Activity',`<div id="z7Activity"><div class="z7-empty">Loading recent school activity…</div></div>`,'pm24_2');
- const finance=panel('Fee Collection Overview',`<div class="z7-finance"><div class="z7-ring" id="z7FeeRing"><div class="z7-ringinner" id="z7FeeRate">—<small>Collection rate</small></div></div><div class="z7-finlist" id="z7FeeSummary">Loading school finance…</div></div><div class="z7-chart-context">Recent confirmed payments (up to 100 records)</div>${chart('Loading fee collections…','z7FinanceChart')}`,'pm24_28','Open Finance');
+ const activity=panel('Recent School Activity',`<div id="z7Activity" aria-busy="true"><div class="z7-empty z7-loading">Loading recent school activity…</div></div>`,'pm24_2');
+ const finance=panel('Fee Collection Overview',`<div class="z7-finance"><div class="z7-ring" id="z7FeeRing"><div class="z7-ringinner" id="z7FeeRate">—<small>Collection rate</small></div></div><div class="z7-finlist z7-loading" id="z7FeeSummary" aria-busy="true">Loading school finance…</div></div><div class="z7-chart-context">Recent confirmed payments (up to 100 records)</div>${chart('Loading fee collections…','z7FinanceChart')}`,'pm24_28','Open Finance');
  const calendar=panel('School Calendar & Notices',`<div class="z7-tabs"><button type="button" class="selected" data-z7-tab="Upcoming">Upcoming</button><button type="button" data-z7-tab="Notices">Notices</button><button type="button" data-z7-tab="Events">Events</button></div><div class="z7-empty" id="z7Calendar">No upcoming school activities loaded</div>`,'announcements');
  host.innerHTML=`<div class="z7">${sidebar}${toolbar}<div class="z7-workspace"><div class="z7-bubbles" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div><div class="z7-heading"><div><h1>School Command Centre</h1><p id="z7Subtitle">Live school operations • ${esc(getSchool())}</p><p class="z7-live-status"><span class="z7-live-dot"></span><span id="z7LiveStatus">Live school operations</span></p></div><div class="z7-heading-right"><div class="z7-date" id="z7Date"></div><button type="button" id="z7Refresh" class="z7-refresh">Refresh data</button>${button('+ Quick Actions ⌄','pm24_4','z7-quick')}</div></div><div class="z7-kpis">${metric('Learners','learners','z7Learners','pm24_4','Enrolled learners','#38bdf8')}${metric('Staff','staff','z7Staff','pm24_3','Registered personnel','#2dd4bf')}${metric('Attendance','attendance','z7Attendance','pm24_13','Daily attendance','#60a5fa')}${metric('Fee Collection','finance','z7Fees','pm24_28','School finance','#f0c465')}${metric('Assessments','assessments','z7Assessments','pm24_7','Assessment records','#4ade80')}${metric('Pending Tasks','tasks','z7Tasks','pm24_2','Review workflows','#a78bfa')}</div><div class="z7-grid">${performance}${attendance}${approvals}</div><div class="z7-grid">${activity}${finance}${calendar}</div><div class="z7-sectiontitle">Module Shortcuts · Live Control System</div><div class="z7-shortcuts">${shortcuts.map(([name,target,tag,hue,iconKey],i)=>`<button type="button" class="z7-shortcut z7-live-tile" data-z7-target="${target}" style="--c:${hue};--d:${i*60}ms;"><span class="z7-shortcut-medal"><span class="z7-medal-bubbles"><i></i><i></i><i></i><i></i></span><svg class="z7-shortcut-svg" viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${moduleIcons[iconKey]}</svg></span><span class="z7-shortcut-meta"><strong>${name}</strong><small>${tag}</small></span></button>`).join('')}</div></div></div>`;
  const today=$('z7Date');if(today)today.textContent=new Intl.DateTimeFormat('en-KE',{weekday:'long',day:'numeric',month:'long',year:'numeric'}).format(new Date());
@@ -158,9 +158,8 @@ function make(){
   const b=e.target.closest('[data-z7-target]');if(!b)return;
   host.querySelector('.z7')?.classList.remove('z7-mobile-menu-open');
   $('z7MenuToggle')?.setAttribute('aria-expanded','false');
-  $('z7MenuToggle')?.focus();
   const target=b.dataset.z7Target;
-  if(target==='home'){window.scrollTo({top:0,behavior:'smooth'});return}
+  if(target==='home'){$('z7MenuToggle')?.focus();window.scrollTo({top:0,behavior:'smooth'});return}
 
 
 
@@ -345,7 +344,16 @@ function make(){
    return Number.isNaN(date.getTime())?'—':new Intl.DateTimeFormat('en-KE',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}).format(date);
   };
   const showEmpty=(id,message,isError=false)=>{
-   const node=$(id);if(node)node.innerHTML=`<div class="z7-empty${isError?' z7-error':''}">${esc(message)}</div>`;
+    const node=$(id);if(!node)return;
+    node.classList.remove('z7-loading');
+    node.setAttribute('aria-busy','false');
+    node.setAttribute('role',isError?'alert':'status');
+    node.setAttribute('aria-live',isError?'assertive':'polite');
+    node.innerHTML=`<div class="z7-empty${isError?' z7-error':''}">${esc(message)}</div>`;
+  };
+  const setDashboardBusy=busy=>{
+    host.querySelectorAll('.z7-panel').forEach(node=>node.setAttribute('aria-busy',String(busy)));
+    host.querySelector('.z7-kpis')?.setAttribute('aria-busy',String(busy));
   };
   const request=async(path)=>{
    const response=await fetch(path,{cache:'no-store',headers:{Authorization:'Bearer '+(localStorage.getItem('token')||'')}});
@@ -357,6 +365,8 @@ function make(){
   const renderBars=(id,title,rows,format=value=>`${Math.round(value)}%`)=>{
    const node=$(id);if(!node)return;
    if(!rows.length){showEmpty(id,title);return;}
+   node.classList.remove('z7-loading');
+   node.setAttribute('aria-busy','false');
    const width=600,left=175,right=55,rowHeight=31,top=18,height=top+rows.length*rowHeight+12,plot=width-left-right;
    const grid=[0,25,50,75,100].map(value=>{
     const x=left+plot*value/100;
@@ -374,6 +384,8 @@ function make(){
    const node=$('z7PerformanceChart');
    if(!node)return;
    if(!rows.length){showEmpty('z7PerformanceChart','No verified marks are available for this academic year yet.');return;}
+   node.classList.remove('z7-loading');
+   node.setAttribute('aria-busy','false');
    const periods=[...new Map(rows.map(row=>[String(row.term_no),{no:number(row.term_no),name:row.term_name||`Term ${row.term_no}`}])).values()].sort((a,b)=>a.no-b.no);
    const classes=[...new Set(rows.map(row=>`${row.class_name}${row.stream?' · '+row.stream:''}`))];
    const chosen=classes.slice(0,5),width=600,height=230,left=48,right=20,top=20,bottom=43,plotW=width-left-right,plotH=height-top-bottom;
@@ -412,6 +424,9 @@ function make(){
   };
   const renderFinance=(data,loadError)=>{
    const summary=data?.summary;
+   const summaryNode=$('z7FeeSummary');
+   summaryNode?.classList.remove('z7-loading');
+   summaryNode?.setAttribute('aria-busy','false');
    if(!summary){$('z7FeeRate').innerHTML='—<small>Collection rate</small>';const message=loadError?`Finance could not load: ${loadError}`:'Finance overview is not available for this account role.';$('z7FeeSummary').textContent=message;showEmpty('z7FinanceChart',message,true);return null;}
    const charged=number(summary.charged),collected=number(summary.collected),rate=charged?Math.min(100,collected/charged*100):0;
    $('z7FeeRate').innerHTML=`${rate.toFixed(0)}%<small>Collection rate</small>`;
@@ -427,6 +442,8 @@ function make(){
    const recent=[...months].sort(([a],[b])=>a.localeCompare(b)).slice(-6);
    if(!recent.length){showEmpty('z7FinanceChart','No confirmed fee payments are available to chart.');}
    else{
+    $('z7FinanceChart').classList.remove('z7-loading');
+    $('z7FinanceChart').setAttribute('aria-busy','false');
     const max=Math.max(...recent.map(([,value])=>value),1);
     const rows=recent.map(([key,value])=>({label:new Intl.DateTimeFormat('en-KE',{month:'short',year:'2-digit'}).format(new Date(`${key}-01T00:00:00`)),value:value/max*100,amount:value}));
     const node=$('z7FinanceChart'),width=600,height=220,left=48,right=22,top=18,bottom=42,plotW=width-left-right,plotH=height-top-bottom,slot=plotW/rows.length;
@@ -438,6 +455,7 @@ function make(){
   };
   const renderActivity=(audit,attendance)=>{
    const node=$('z7Activity');if(!node)return;
+   node.setAttribute('aria-busy','false');
    let rows=[];
    if(Array.isArray(audit)&&audit.length){
     rows=audit.slice(0,8).map(item=>({
@@ -458,6 +476,7 @@ function make(){
   const load=async()=>{
    if(loading){queued=true;return;}
    loading=true;queued=false;
+   setDashboardBusy(true);
    const live=$('z7LiveStatus'),refreshButton=$('z7Refresh');
    if(live)live.textContent='Refreshing live school data…';
    if(refreshButton)refreshButton.disabled=true;
@@ -549,6 +568,7 @@ function make(){
     live.textContent=`${failedSources.length?`Unavailable: ${failedSources.slice(0,2).join(', ')}${failedSources.length>2?'…':''} · `:''}Updated ${updated} · refreshes every minute`;
    }
    if(refreshButton)refreshButton.disabled=false;
+   setDashboardBusy(false);
    loading=false;
    if(queued){queued=false;setTimeout(load,100);}
   };

@@ -305,6 +305,8 @@ function showSection(id){
     display.scrollIntoView({behavior:'instant',block:'start'});
   }
   selected.scrollTop=0;
+  selected.setAttribute('tabindex','-1');
+  selected.focus({preventScroll:true});
   const nav=$('navTabs');
   if(nav)nav.querySelectorAll('button[data-target]').forEach(b=>{
     const active=b.dataset.target===target;

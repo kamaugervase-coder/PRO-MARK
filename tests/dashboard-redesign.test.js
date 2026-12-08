@@ -4,6 +4,7 @@ const path=require('node:path');
 const test=require('node:test');
 
 const dashboard=require('../scripts/dashboard-source')();
+const dashboardLogic=fs.readFileSync(path.join(__dirname,'../public/js/dashboard/02-dashboard.js'),'utf8');
 const approvedDashboard=fs.readFileSync(path.join(__dirname,'../public/js/zelimu-approved-dashboard.js'),'utf8');
 const financeRoutes=fs.readFileSync(path.join(__dirname,'../backend/routes/finance.js'),'utf8');
 const portalStyles=fs.readFileSync(path.join(__dirname,'../public/css/zelimu-approved-dashboard.css'),'utf8');
@@ -53,6 +54,16 @@ test('dashboard loads the instant academic period and opens modules as full-scre
   assert.match(modernStyles,/body\.z7-module-open #zelimuWorkspaceDisplay > \.nav-managed-section\.nav-active\{[\s\S]*min-height:100dvh!important/);
   assert.match(modernStyles,/color:#fff!important;[\s\S]*text-shadow:0 1px 2px/);
   assert.match(modernStyles,/\.z7-kpi:nth-child\(4\)\{--g1:#875900;--g2:#704900\}/);
+});
+
+test('dashboard loading feedback and mobile navigation remain accessible',()=>{
+  const modernStyles=fs.readFileSync(path.join(__dirname,'../public/css/zelimu-dashboard-modern.css'),'utf8');
+  assert.match(approvedDashboard,/const setDashboardBusy=busy=>\{[\s\S]*setAttribute\('aria-busy',String\(busy\)\)/);
+  assert.match(approvedDashboard,/class="z7-chart-loading z7-loading"[^>]*role="status" aria-busy="true"/);
+  assert.match(approvedDashboard,/node\.setAttribute\('aria-live',isError\?'assertive':'polite'\)/);
+  assert.match(dashboardLogic,/selected\.focus\(\{preventScroll:true\}\)/);
+  assert.match(modernStyles,/prefers-reduced-motion:reduce[\s\S]*\.z7-loading[\s\S]*animation:none!important/);
+  assert.match(modernStyles,/z7-mobile-menu-open \.z7-side[\s\S]*position:fixed!important/);
 });
 
 test('command-centre finance uses a compact role-protected summary endpoint',()=>{
