@@ -1,0 +1,8 @@
+/* ZELIMU CBC — keeps dashboard writing solid and readable: no glow, blur or faded text. */
+body .z7, body .z7 *, body .workspace, body .workspace * { text-shadow: none !important; backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }
+body .z7 p, body .z7 span, body .z7 small, body .z7 label, body .z7 td, body .z7 th, body .z7 li, body .z7 h1, body .z7 h2, body .z7 h3, body .z7 h4, body .z7 b, body .z7 strong { opacity: 1 !important; filter: none !important; }
+body .z7 select, body .z7 select:disabled, body .z7 input, body .z7 button:disabled { opacity: 1 !important; }
+body .z7-toolbar select.z7-pick, body .z7-toolbar select.z7-pick:disabled { background: #ffffff !important; color: #10294d !important; border: 1px solid #9fb0c2 !important; font-weight: 800 !important; }
+body .z7-toolbar select.z7-pick option { background: #ffffff; color: #10294d; }
+body .z7 .z7-empty { color: #24364d !important; }
+body input::placeholder, body textarea::placeholder { color: #55657a !important; opacity: 1 !important; }
