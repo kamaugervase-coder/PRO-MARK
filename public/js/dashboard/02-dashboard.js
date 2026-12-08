@@ -321,7 +321,8 @@ function wireNavigation(){
     if(b.dataset.admissionLink==='true'){zelimuOpenAdmissionsV1();return;}
     showSection(target);
   });
-  if(isTeacher && !isAdmin) openPM24(8); else openPM24(1);
+  // Admins land on the main dashboard; the platform owner panel opens only from the menu.
+  if(isTeacher && !isAdmin) openPM24(8);
 }
 function wireSignOut(){safeOn('signOut','click',()=>{localStorage.removeItem('token');localStorage.removeItem('user');location.replace('/login.html');});}
 safeOn('passwordForm','submit',async e=>{e.preventDefault();const n=$('newPassword').value,c=$('confirmPassword').value,m=$('passwordMessage');m.style.display='block';if(n!==c){m.textContent='New passwords do not match.';return;}try{const r=await api('/api/auth/change-password',{method:'POST',body:{current_password:$('currentPassword').value,new_password:n}});if(r.token)localStorage.setItem('token',r.token);m.textContent=r.message;$('passwordForm').reset();}catch(x){m.textContent=x.message;}});
