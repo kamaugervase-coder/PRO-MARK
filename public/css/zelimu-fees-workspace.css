@@ -67,3 +67,27 @@ body main.page #zelimuWorkspaceDisplay table:not(.merit-sheet):not(.zrc-table):n
 #pm24Data.sfw .analytics-kpis>*,#pm24Data.sfw .card-subsection,#pm24Data.sfw .table-wrap{min-width:0}
 #pm24Data.sfw .table-wrap{border-color:#cfe4d6!important}
 #pm24Data.sfw .grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr))}
+
+/* Responsive polish: phones and laptops */
+#pm24Data.sfw{max-width:1280px;margin-inline:auto;box-sizing:border-box}
+#pm24Data.sfw *,#pm24Data.sfw *::before,#pm24Data.sfw *::after{box-sizing:border-box}
+#pm24Data.sfw .table-wrap{-webkit-overflow-scrolling:touch;border-radius:12px}
+#pm24Data.sfw table{width:100%;border-collapse:collapse}
+#pm24Data.sfw th,#pm24Data.sfw td{padding:10px 12px;vertical-align:middle}
+@media (max-width:640px){
+  .sfw-tabs{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;-webkit-overflow-scrolling:touch;margin-inline:-4px;padding-inline:4px;scroll-snap-type:x proximity}
+  .sfw-tabs::-webkit-scrollbar{display:none}
+  .sfw-tab{flex:0 0 auto;scroll-snap-align:start;font-size:.9rem;padding:9px 14px}
+  #pm24Data.sfw .card-subsection,.sfw-home{padding:14px;border-radius:12px}
+  #pm24Data.sfw .sf-form-grid,#pm24Data.sfw .sf-payment-form,#pm24Data.sfw .grid{grid-template-columns:1fr!important}
+  #pm24Data.sfw .sf-form-grid input,#pm24Data.sfw .sf-form-grid select,#pm24Data.sfw .sf-payment-form input,#pm24Data.sfw .sf-payment-form select,#pm24Data.sfw .sf-payment-form>button[type=submit]{width:100%;font-size:16px}
+  #pm24Data.sfw .analytics-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}
+  #pm24Data.sfw .analytics-kpi strong{white-space:normal;font-size:1.05rem;word-break:break-word}
+  #pm24Data.sfw th,#pm24Data.sfw td{padding:8px 10px;font-size:.88rem}
+  .sfw-links .btn,.sfw-links a{flex:1 1 100%;text-align:center}
+}
+@media (min-width:1024px){
+  #pm24Data.sfw .analytics-kpis{grid-template-columns:repeat(4,minmax(0,1fr))}
+  .sfw-actions{grid-template-columns:repeat(3,minmax(0,1fr))}
+  #pm24Data.sfw .card-subsection{padding:22px 24px}
+}
