@@ -92,3 +92,81 @@ body:has(.z7) .z7 .z7-table thead th{background:linear-gradient(90deg,oklch(.3 .
 body:has(.z7) .z7 .z7-table tbody tr:nth-child(even){background:oklch(.97 .02 160)!important}
 body:has(.z7) .z7 .z7-shortcut{border-radius:12px!important;border:0!important;background:linear-gradient(135deg,oklch(1 0 0),oklch(.95 .04 150))!important;box-shadow:0 8px 18px -12px oklch(.3 .05 165 / .5)!important}
 body:has(.z7) .z7 .z7-shortcut:hover{background:linear-gradient(135deg,oklch(.89 .17 125),oklch(.82 .16 140))!important}
+
+/* High-contrast dashboard text and focused module workspace */
+body:has(.z7) .z7 .z7-kpi,
+body:has(.z7) .z7 .z7-kpi-name,
+body:has(.z7) .z7 .z7-kpi-number,
+body:has(.z7) .z7 .z7-kpi-note{
+  color:#fff!important;
+  opacity:1!important;
+  text-shadow:0 1px 2px rgb(0 0 0 / .38)!important;
+}
+body:has(.z7) .z7 .z7-panel h2,
+body:has(.z7) .z7 .z7-panel,
+body:has(.z7) .z7 .z7-actionrow,
+body:has(.z7) .z7 .z7-empty,
+body:has(.z7) .z7 .z7-chart-context,
+body:has(.z7) .z7 .z7-finlist{
+  color:var(--zd-ink)!important;
+}
+body.z7-module-open main.page{
+  padding:0!important;
+  max-width:none!important;
+  width:100%!important;
+  background:#fff!important;
+}
+body.z7-module-open .z7,
+body.z7-module-open > header,
+body.z7-module-open main.page > header,
+body.z7-module-open main.page > .pm-workflow-intro,
+body.z7-module-open main.page > .zelimu-command-v1,
+body.z7-module-open .pm-site-footer{
+  display:none!important;
+}
+body.z7-module-open #zelimuWorkspaceDisplay{
+  position:fixed!important;
+  inset:0!important;
+  z-index:5000!important;
+  width:100%!important;
+  max-width:none!important;
+  min-height:100dvh!important;
+  margin:0!important;
+  padding:0!important;
+  overflow:auto!important;
+  background:#fff!important;
+}
+body.z7-module-open #zelimuWorkspaceDisplay > .nav-managed-section.nav-active{
+  width:100%!important;
+  max-width:none!important;
+  min-height:100dvh!important;
+  margin:0!important;
+  border:0!important;
+  border-radius:0!important;
+  box-shadow:none!important;
+  padding:24px clamp(16px,3vw,42px)!important;
+  background:#fff!important;
+  overflow:visible!important;
+}
+body.z7-module-open .z7-module-close{
+  position:sticky!important;
+  top:12px!important;
+  z-index:5100!important;
+  float:right!important;
+  margin:12px 12px 0 0!important;
+  min-height:42px!important;
+  border:1px solid #b8c9c2!important;
+  border-radius:8px!important;
+  background:#fff!important;
+  color:#173f32!important;
+  font-weight:800!important;
+  padding:8px 14px!important;
+  cursor:pointer!important;
+  box-shadow:0 6px 18px rgb(20 65 49 / .12)!important;
+}
+@media(max-width:750px){
+  body.z7-module-open #zelimuWorkspaceDisplay > .nav-managed-section.nav-active{
+    min-height:100dvh!important;
+    padding:14px!important;
+  }
+}

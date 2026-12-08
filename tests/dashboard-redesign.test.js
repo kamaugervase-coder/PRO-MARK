@@ -42,6 +42,15 @@ test('opening modules jumps to the complete workspace without smooth-scroll dela
   assert.doesNotMatch(dashboard,/if\(n===28\)\{\s*requestAnimationFrame\(\(\)=>panel\?\.scrollIntoView\(\{behavior:'smooth'/);
 });
 
+test('dashboard loads the instant academic period and opens modules as full-screen workspaces',()=>{
+  const modernStyles=fs.readFileSync(path.join(__dirname,'../public/css/zelimu-dashboard-modern.css'),'utf8');
+  assert.match(dashboard,/\/js\/zelimu-instant-period\.js\?v=20261208/);
+  assert.match(dashboard,/function enterZelimuModuleView\(\)[\s\S]*document\.body\?\.classList\.add\('z7-module-open'\)/);
+  assert.match(modernStyles,/body\.z7-module-open #zelimuWorkspaceDisplay\{[\s\S]*position:fixed!important/);
+  assert.match(modernStyles,/body\.z7-module-open #zelimuWorkspaceDisplay > \.nav-managed-section\.nav-active\{[\s\S]*min-height:100dvh!important/);
+  assert.match(modernStyles,/color:#fff!important;[\s\S]*text-shadow:0 1px 2px/);
+});
+
 test('command-centre finance uses a compact role-protected summary endpoint',()=>{
   assert.match(financeRoutes,/router\.get\('\/:schoolId\/dashboard-overview',schoolBoundary,roles\(\.\.\.FINANCE_READ\)/);
   assert.match(financeRoutes,/res\.json\(\{summary:summary\.rows\[0\],payments:payments\.rows\}\)/);

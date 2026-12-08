@@ -255,7 +255,29 @@ window.zelimuOpenLearnerProfile=id=>{
 function safeOn(id,event,handler){const el=$(id);if(el)el.addEventListener(event,handler);return el;}
 function setBusy(btn,busy,text){if(!btn)return;btn.disabled=busy;if(busy){btn.dataset.oldText=btn.textContent;btn.textContent=text||'Working…';}else if(btn.dataset.oldText){btn.textContent=btn.dataset.oldText;delete btn.dataset.oldText;}}
 const MANAGED_SECTIONS=['feeStructurePrint','documentCentre','leavingCertificates','operations_workspace','biometrics','pm24_workspace','teacherMarking','identity','parents','documents','announcements','billing','resources','academic','classLists','people','zelimuAdmissionsWorkspaceV2','userControl','assign','assess','gradingSystems','markControl','publishResults','results','merit','analytics','leadership','reports','resultsCentre'];
+function enterZelimuModuleView(){
+  document.body?.classList.add('z7-module-open');
+  const display=document.getElementById('zelimuWorkspaceDisplay');
+  if(!display)return;
+  let close=display.querySelector(':scope > .z7-module-close');
+  if(!close){
+    close=document.createElement('button');
+    close.type='button';
+    close.className='z7-module-close';
+    close.textContent='Close module';
+    close.setAttribute('aria-label','Close module and return to dashboard');
+    close.addEventListener('click',()=>{
+      document.body.classList.remove('z7-module-open');
+      document.querySelectorAll('.nav-managed-section.nav-active').forEach(section=>section.classList.remove('nav-active'));
+      document.querySelectorAll('#navTabs button.active').forEach(button=>button.classList.remove('active'));
+      window.scrollTo({top:0,behavior:'instant'});
+    });
+    display.prepend(close);
+  }
+  close.hidden=false;
+}
 function showSection(id){
+  enterZelimuModuleView();
   document.getElementById('zelimuAdmissionsWorkspaceV2')?.classList.remove('nav-active');
   // The 24-module navigation has its own controller (openPM24). Never let
   // the legacy section controller reinterpret pm24_1..pm24_24 as teacherMarking.
@@ -2211,6 +2233,7 @@ function zelimuUnusedAdmissionsV1(){
  if(form){form.querySelector('h3').textContent='Register new learner · Admissions';form.scrollIntoView({block:'start'});}
 }
 async function openPM24(n){
+ enterZelimuModuleView();
  if(n===3||n===4){
    zelimuOpenPeopleMode(n===3?'teacher':'learner');
    return;
