@@ -49,3 +49,44 @@
 #analytics #v6WeightedPanel[hidden]{display:none!important}
 #analytics #v6WeightedPanel{margin-top:14px}
 @media(max-width:640px){#analytics .za-grid .za-tile{flex-basis:calc(50% - 8px)}#analytics #zaWorkspace{padding:0}#analytics #zaWorkspace .za-header{padding:15px}#analytics .za-groups{grid-template-columns:1fr;padding:0 12px}#analytics .za-groups .za-grid{grid-template-columns:1fr}#analytics .za-groups .za-tile{width:100%}#analytics #zaWorkspaceDetail{margin:10px 12px 12px;padding:13px}}
+
+/* ===== Dashboard modules: official responsive layout (phones + laptops) ===== */
+main.page{box-sizing:border-box;width:100%;max-width:1360px;margin-inline:auto;overflow-x:hidden}
+main.page *,main.page *::before,main.page *::after{box-sizing:border-box}
+main.page .card,main.page .card-subsection{min-width:0;max-width:100%;border-radius:14px;border:1px solid #d6e6db;background:#fff;box-shadow:0 1px 3px rgba(16,48,31,.06)}
+main.page .card{padding:20px;margin-bottom:18px}
+main.page .card-subsection{padding:18px;margin-bottom:16px}
+main.page .card h2,main.page .card h3,main.page .card-subsection h3,main.page .card-subsection h4{color:#12301f;line-height:1.3;margin-top:0}
+main.page .grid{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr))}
+main.page .grid>*{min-width:0}
+main.page .table-wrap,main.page .table-responsive{overflow-x:auto;-webkit-overflow-scrolling:touch;max-width:100%;border-radius:10px}
+main.page table{border-collapse:collapse}
+main.page input,main.page select,main.page textarea{max-width:100%}
+main.page img,main.page canvas,main.page svg{max-width:100%;height:auto}
+#navTabs{display:flex;flex-wrap:wrap;gap:8px}
+#navTabs button,#navTabs a{min-height:42px}
+
+@media (min-width:1024px){
+  main.page{padding:24px 28px}
+  main.page .card{padding:24px 26px}
+  main.page .grid.three{grid-template-columns:repeat(3,minmax(0,1fr))}
+}
+@media (min-width:641px) and (max-width:1023px){
+  main.page{padding:18px}
+  main.page .grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media (max-width:640px){
+  main.page{padding:12px 10px}
+  main.page .card{padding:14px;margin-bottom:12px;border-radius:12px}
+  main.page .card-subsection{padding:12px;border-radius:10px}
+  main.page .card h2{font-size:1.15rem}
+  main.page .card h3,main.page .card-subsection h3{font-size:1.02rem}
+  main.page .grid,main.page .grid.three{grid-template-columns:1fr!important;gap:10px}
+  main.page input,main.page select,main.page textarea{width:100%;font-size:16px;min-height:44px}
+  main.page .btn,main.page button{min-height:42px}
+  main.page th,main.page td{padding:8px 10px;font-size:.86rem;white-space:nowrap}
+  #navTabs{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;-webkit-overflow-scrolling:touch;padding-bottom:4px}
+  #navTabs::-webkit-scrollbar{display:none}
+  #navTabs>*{flex:0 0 auto}
+  header{flex-wrap:wrap;gap:8px}
+}
