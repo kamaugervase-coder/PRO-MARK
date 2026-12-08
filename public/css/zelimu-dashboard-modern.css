@@ -72,3 +72,23 @@ body:has(.z7) .z7 .z7-shortcut-meta small{display:block!important;white-space:no
 
 /* Wrapped toolbar rows stay in document flow rather than covering the heading. */
 @media(min-width:751px){body:has(.z7) .z7 .z7-toolbar{position:sticky!important;top:0!important;left:auto!important;right:auto!important;width:100%!important}body:has(.z7) .z7 .z7-workspace{margin-top:0!important}}
+
+/* Rich colour layer: deep gradient tiles, distinct colour per figure, clear depth. */
+body:has(.z7) .z7 .z7-workspace{background:radial-gradient(circle at 100% 0,oklch(.93 .05 140),transparent 40%),linear-gradient(180deg,oklch(.96 .015 165),oklch(.95 .02 200))!important}
+body:has(.z7) .z7 .z7-side{background:linear-gradient(180deg,oklch(.25 .055 165),oklch(.2 .045 200))!important}
+body:has(.z7) .z7 .z7-heading{background:linear-gradient(120deg,oklch(.27 .06 165),oklch(.36 .09 175) 60%,oklch(.42 .1 150))!important;border-radius:14px!important;box-shadow:0 14px 30px -14px oklch(.27 .06 165 / .6)!important}
+body:has(.z7) .z7 .z7-kpi{--g1:oklch(.45 .14 250);--g2:oklch(.36 .12 265);background:linear-gradient(135deg,var(--g1),var(--g2))!important;border:0!important;border-radius:14px!important;color:oklch(.99 0 0)!important;box-shadow:0 12px 26px -12px var(--g2)!important;transition:transform .2s,box-shadow .2s!important}
+body:has(.z7) .z7 .z7-kpi:hover{transform:translateY(-3px)!important;box-shadow:0 18px 32px -12px var(--g2)!important}
+body:has(.z7) .z7 .z7-kpi:nth-child(2){--g1:oklch(.5 .1 185);--g2:oklch(.38 .08 195)}
+body:has(.z7) .z7 .z7-kpi:nth-child(3){--g1:oklch(.5 .13 150);--g2:oklch(.38 .1 155)}
+body:has(.z7) .z7 .z7-kpi:nth-child(4){--g1:oklch(.68 .15 70);--g2:oklch(.55 .14 50)}
+body:has(.z7) .z7 .z7-kpi:nth-child(5){--g1:oklch(.48 .16 300);--g2:oklch(.36 .13 290)}
+body:has(.z7) .z7 .z7-kpi:nth-child(6){--g1:oklch(.55 .19 25);--g2:oklch(.42 .16 20)}
+body:has(.z7) .z7 .z7-kpi *{color:inherit!important}
+body:has(.z7) .z7 .z7-kpi-name,body:has(.z7) .z7 .z7-kpi-note{opacity:.88}
+body:has(.z7) .z7 .z7-kpi-medal{background:oklch(1 0 0 / .18)!important;border-color:oklch(1 0 0 / .3)!important}
+body:has(.z7) .z7 .z7-panel{border-radius:14px!important;border:0!important;border-top:4px solid oklch(.5 .12 160)!important;box-shadow:0 10px 24px -14px oklch(.3 .05 165 / .45)!important}
+body:has(.z7) .z7 .z7-table thead th{background:linear-gradient(90deg,oklch(.3 .06 165),oklch(.38 .08 180))!important;color:oklch(.98 0 0)!important}
+body:has(.z7) .z7 .z7-table tbody tr:nth-child(even){background:oklch(.97 .02 160)!important}
+body:has(.z7) .z7 .z7-shortcut{border-radius:12px!important;border:0!important;background:linear-gradient(135deg,oklch(1 0 0),oklch(.95 .04 150))!important;box-shadow:0 8px 18px -12px oklch(.3 .05 165 / .5)!important}
+body:has(.z7) .z7 .z7-shortcut:hover{background:linear-gradient(135deg,oklch(.89 .17 125),oklch(.82 .16 140))!important}
