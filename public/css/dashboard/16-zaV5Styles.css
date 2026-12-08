@@ -90,3 +90,26 @@ main.page img,main.page canvas,main.page svg{max-width:100%;height:auto}
   #navTabs>*{flex:0 0 auto}
   header{flex-wrap:wrap;gap:8px}
 }
+
+/* ===== Keep only the new Command Centre: hide the old home layout ===== */
+body:has(.zelimu-command-v1) .zelimu-legacy-stats,
+body:has(.zelimu-command-v1) .admin-menu-shell.pm-workflow-intro{display:none!important}
+
+/* ===== New Command Centre: clearer, easier to read ===== */
+.z7{color:#f3f6fb;font-size:15px;line-height:1.5}
+.z7 .z7-empty,.z7 .z7-chart-context,.z7 small,.z7 .muted{color:#c9d4e3!important;opacity:1!important}
+.z7 h1,.z7 h2,.z7 h3,.z7 h4,.z7 strong,.z7 b{color:#ffffff}
+.z7 .z7-pick,.z7 select.z7-pick{background:#ffffff!important;color:#0f2238!important;border:1.5px solid #f0c465!important;font-weight:600;min-height:42px;border-radius:10px;padding:6px 12px}
+.z7 .z7-pick option{color:#0f2238;background:#fff}
+.z7 .z7-actionrow{color:#f3f6fb;min-height:48px}
+.z7 .z7-actionrow:hover,.z7 .z7-nav button:hover{background:rgba(240,196,101,.14)}
+.z7 .z7-actioncount{color:#f0c465;font-weight:800}
+.z7 .z7-nav button{color:#e8eef7}
+.z7 .z7-tabs button{color:#e8eef7}
+.z7 .z7-tabs button.selected{color:#0f2238;background:#f0c465}
+.z7 button:focus-visible,.z7 select:focus-visible,.z7 a:focus-visible{outline:3px solid #f0c465;outline-offset:2px}
+@media (max-width:640px){
+  .z7{font-size:15px}
+  .z7 .z7-pickers{display:flex;flex-wrap:wrap;gap:8px}
+  .z7 .z7-pick{flex:1 1 140px;font-size:16px}
+}
