@@ -92,3 +92,13 @@ body:has(.z7) .z7 .z7-table thead th{background:linear-gradient(90deg,oklch(.3 .
 body:has(.z7) .z7 .z7-table tbody tr:nth-child(even){background:oklch(.97 .02 160)!important}
 body:has(.z7) .z7 .z7-shortcut{border-radius:12px!important;border:0!important;background:linear-gradient(135deg,oklch(1 0 0),oklch(.95 .04 150))!important;box-shadow:0 8px 18px -12px oklch(.3 .05 165 / .5)!important}
 body:has(.z7) .z7 .z7-shortcut:hover{background:linear-gradient(135deg,oklch(.89 .17 125),oklch(.82 .16 140))!important}
+
+/* Readable text layer: keeps every dashboard label legible where an earlier theme sets a clashing background or text colour. */
+html body:has(.z7) .z7 .z7-kpi:nth-child(n){background:linear-gradient(135deg,var(--g1),var(--g2))!important;border:0!important;color:oklch(.99 0 0)!important}
+html body:has(.z7) .z7 .z7-kpi:nth-child(4){--g1:oklch(.5 .12 65);--g2:oklch(.4 .1 50)}
+html body:has(.z7) .z7 .z7-kpi:nth-child(n) .z7-kpi-name,html body:has(.z7) .z7 .z7-kpi:nth-child(n) .z7-kpi-number,html body:has(.z7) .z7 .z7-kpi:nth-child(n) .z7-kpi-note{color:oklch(.99 0 0)!important;opacity:1!important}
+html body:has(.z7) .z7 .z7-kpi:nth-child(n) .z7-kpi-medal{background:oklch(1 0 0 / .18)!important;color:oklch(.99 0 0)!important}
+html body:has(.z7) .z7 .z7-panel .z7-panelhead h2{color:oklch(.99 0 0)!important}
+html body:has(.z7) .z7 .z7-panel .z7-panelhead .z7-link{color:oklch(.99 0 0)!important}
+html body:has(.z7) .z7 .z7-toolbar .z7-user,html body:has(.z7) .z7 .z7-toolbar #z7User{color:var(--zd-ink)!important}
+html body:has(.z7) .z7 .z7-toolbar .z7-user small,html body:has(.z7) .z7 .z7-toolbar #z7Role{color:var(--zd-muted)!important}
