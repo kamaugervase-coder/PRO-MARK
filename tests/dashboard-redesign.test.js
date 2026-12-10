@@ -5,20 +5,26 @@ const test=require('node:test');
 
 const dashboard=require('../scripts/dashboard-source')();
 const dashboardLogic=fs.readFileSync(path.join(__dirname,'../public/js/dashboard/02-dashboard.js'),'utf8');
+const assessmentHub=fs.readFileSync(path.join(__dirname,'../public/js/dashboard/12-dashboard.js'),'utf8');
 const approvedDashboard=fs.readFileSync(path.join(__dirname,'../public/js/zelimu-approved-dashboard.js'),'utf8');
+const peopleRoutes=fs.readFileSync(path.join(__dirname,'../backend/routes/people.js'),'utf8');
 const financeRoutes=fs.readFileSync(path.join(__dirname,'../backend/routes/finance.js'),'utf8');
 const portalStyles=fs.readFileSync(path.join(__dirname,'../public/css/zelimu-approved-dashboard.css'),'utf8');
 
 test('the approved portal stylesheet follows dashboard and module-specific styles',()=>{
   const moduleStyles=dashboard.indexOf('/css/assessment-hub.css');
   const portalStyle=dashboard.indexOf('/css/zelimu-approved-dashboard.css');
+  const modernStyle=dashboard.indexOf('/css/zelimu-dashboard-modern.css');
   const startupScript=dashboard.indexOf('<script defer src="/js/zelimu-gold-theme.js');
 
   assert.notEqual(moduleStyles,-1,'Assessment module stylesheet must be present.');
   assert.notEqual(portalStyle,-1,'Approved portal stylesheet must be present.');
   assert.notEqual(startupScript,-1,'Dashboard startup script must be present.');
   assert.ok(portalStyle>moduleStyles,'Shared portal styles must load after module-specific styles.');
+  assert.ok(modernStyle>portalStyle,'Modern dashboard presentation must load after approved dashboard styles.');
   assert.ok(portalStyle<startupScript,'Shared portal styles must load before dashboard scripts run.');
+  const modernStyles=fs.readFileSync(path.join(__dirname,'../public/css/zelimu-dashboard-modern.css'),'utf8');
+  assert.match(modernStyles,/body:has\(\.z7-teacher-view\) \.z7-teacher-view \.z7-teacher-guide/);
 });
 
 test('communication recipient fields respect hidden state and the send action stays prominent',()=>{
@@ -53,6 +59,33 @@ test('teacher login shows the role-filtered module dashboard without opening Mar
   assert.doesNotMatch(dashboardLogic,/if\(isTeacher && !isAdmin\) openPM24\(8\)/);
   assert.match(dashboardLogic,/if\(t==='teacherMarking'\) allowed=isTeacher;/);
   assert.match(dashboardLogic,/b\.classList\.toggle\('role-hidden',!allowed\)/);
+  assert.match(dashboardLogic,/if\(isAnyTeacher\)allowed=teacherNavTargets\.has\(t\)/);
+  assert.match(approvedDashboard,/const teacherRole=\['TEACHER','CLASS_TEACHER'\]\.includes\(dashboardRole\)/);
+  assert.match(approvedDashboard,/host\.querySelectorAll\('\.z7-grid'\)\.forEach\(section=>section\.remove\(\)\)/);
+  assert.match(approvedDashboard,/if\(teacherRole\)return;/);
+});
+
+test('exam setup reloads saved assessments and supports maximum-mark proportions',()=>{
+  assert.match(dashboardLogic,/window\.zelimuRefreshAssessmentSetup=loadAssessmentClassSubjects/);
+  assert.match(dashboardLogic,/window\.addEventListener\('zelimu:dashboard-data-loaded',\(\)=>loadAssessmentClassSubjects\(\),\{once:true\}\)/);
+  assert.match(assessmentHub,/openPane\(target\);window\.zelimuRefreshAssessmentSetup\?\.\(\)/);
+  assert.match(dashboardLogic,/classLabel=\[x\.class_name,x\.stream\]\.filter\(Boolean\)\.join\(' '\)/);
+  assert.match(dashboardLogic,/Use maximum-mark proportions/);
+  assert.match(dashboardLogic,/50 \+ 100 \+ 50.*25% \+ 50% \+ 25%/);
+});
+
+test('class teacher assignments show their class and can be reassigned',()=>{
+  const renderer=dashboardLogic.slice(dashboardLogic.indexOf('function renderClassTeachers('),dashboardLogic.indexOf('async function openLearner('));
+  assert.doesNotMatch(renderer,/state\.academicPeriod/);
+  assert.match(renderer,/Class: \$\{esc\(className\)\}/);
+  assert.match(renderer,/class-teacher-replacement/);
+  assert.match(renderer,/class-teacher-reassign/);
+  assert.match(renderer,/academic_year_id:button\.dataset\.yearId/);
+  assert.match(peopleRoutes,/targetRole&&!\['TEACHER','CLASS_TEACHER'\]\.includes/);
+  assert.match(peopleRoutes,/UPDATE user_school_roles SET role='TEACHER'/);
+  assert.match(peopleRoutes,/currentRole==='CLASS_TEACHER'&&next!=='CLASS_TEACHER'/);
+  assert.match(peopleRoutes,/DISTINCT ON \(a\.class_id,a\.academic_year_id,a\.term_id\)/);
+  assert.match(peopleRoutes,/term_id IS NOT DISTINCT FROM \$4::uuid/);
 });
 
 test('dashboard loads the instant academic period and opens modules as full-screen workspaces',()=>{

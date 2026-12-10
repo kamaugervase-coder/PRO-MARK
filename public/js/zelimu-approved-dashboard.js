@@ -78,6 +78,12 @@ function getSchool(){const s=$('schoolTitle')?.textContent?.trim()||'';return s&
 function make(){
  const host=document.querySelector('.zelimu-command-v1')||document.querySelector('.zc-dashboard');
  if(!host||host.querySelector('.z7'))return;
+ const user=(()=>{try{return JSON.parse(localStorage.getItem('user')||'{}')}catch{return {}}})();
+ const dashboardRole=String(user.role||'').toUpperCase();
+ const teacherRole=['TEACHER','CLASS_TEACHER'].includes(dashboardRole);
+ const teacherTargets=dashboardRole==='CLASS_TEACHER'
+  ?new Set(['pm24_4','pm24_7','pm24_8','pm24_9','pm24_11','pm24_12','pm24_13','pm24_15','pm24_25','pm24_26'])
+  :new Set(['pm24_8','pm24_9','pm24_25','pm24_26']);
  let dashboardNotices=[];
  const sidebar=`<aside class="z7-side" id="z7Navigation" aria-label="Primary navigation"><div class="z7-brand"><span class="z7-logo z7-rotating-logo" title="ZELIMU CBC Engine"><svg class="z7-seal-svg" viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg"><circle cx="24" cy="24" r="22" stroke="url(#z7GoldGrad)" stroke-width="2" stroke-dasharray="4 2"/><circle cx="24" cy="24" r="18" fill="rgba(8,19,34,0.9)" stroke="rgba(240,196,101,0.5)" stroke-width="1.2"/><circle cx="24" cy="4" r="2.5" fill="#f0c465" filter="drop-shadow(0 0 4px #f0c465)"/><circle cx="44" cy="24" r="2" fill="#38bdf8" filter="drop-shadow(0 0 4px #38bdf8)"/><circle cx="24" cy="44" r="2.5" fill="#4ade80" filter="drop-shadow(0 0 4px #4ade80)"/><circle cx="4" cy="24" r="2" fill="#fb7185" filter="drop-shadow(0 0 4px #fb7185)"/><path d="M24 13L37 19.5L24 26L11 19.5L24 13Z" fill="url(#z7GoldGrad)" stroke="#fff" stroke-width="0.8"/><path d="M16 22.5V29C16 32 20 34.5 24 34.5C28 34.5 32 32 32 29V22.5" stroke="#f0c465" stroke-width="1.6" stroke-linecap="round"/><path d="M34 21V29" stroke="#38bdf8" stroke-width="1.6" stroke-linecap="round"/><circle cx="34" cy="30" r="1.5" fill="#38bdf8"/><defs><linearGradient id="z7GoldGrad" x1="11" y1="13" x2="37" y2="34.5" gradientUnits="userSpaceOnUse"><stop stop-color="#fff8db"/><stop offset="0.5" stop-color="#f0c465"/><stop offset="1" stop-color="#b8862f"/></linearGradient></defs></svg></span><div><strong>ZELIMU CBC</strong><small>Smart Schools. Brighter Futures.</small></div></div><button class="z7-mobile-menu-close" id="z7MenuClose" type="button" aria-controls="z7Navigation">Close menu</button>${nav.map(([head,items],i)=>`${i?`<div class="z7-navhead">${head}</div>`:''}<nav class="z7-nav">${items.map(([ic,name,target])=>`<button type="button" class="${target==='home'?'z7-current':''}" data-z7-target="${target}"><span class="zi">${ic}</span><span>${name}</span>${target!=='home'?'<span class="chev">›</span>':''}</button>`).join('')}</nav>`).join('')}<div class="z7-side-foot"><strong>🎓 ZELIMU CBC</strong><span>v4.0.9</span></div></aside>`;
  const toolbar=`<div class="z7-toolbar"><div class="z7-pickers"><span class="z7-pick z7-school-label" title="Current school"><span class="zi">▣</span><span id="z7School">SCHOOL</span></span><select class="z7-pick" id="z7SchoolSelect" aria-label="Switch school" hidden></select><select class="z7-pick" id="z7YearSelect" aria-label="Academic year"><option value="">Academic year</option></select><select class="z7-pick" id="z7TermSelect" aria-label="Current term"><option value="">Current term</option></select><span id="z7PeriodSummary" class="z7-period-summary" role="status" aria-live="polite"></span><span id="z7PeriodStatus" role="status" aria-live="polite"></span></div><div class="z7-toolbar-right"><button class="z7-mobile-menu-toggle" id="z7MenuToggle" type="button" aria-controls="z7Navigation" aria-expanded="false">☰ Modules</button><input class="z7-search" id="z7Search" placeholder="Search learners, staff, modules, reports..." aria-label="Search modules"><button type="button" class="z7-bell" data-z7-target="announcements">♟</button><button type="button" class="z7-bell" data-z7-target="pm24_15">✉</button><div class="z7-user"><span class="z7-avatar">♙</span><span><span id="z7User">Signed-in user</span><small id="z7Role">School account</small></span></div><button type="button" id="z7SignOut" class="z7-signout">Sign Out</button></div></div>`;
@@ -89,8 +95,36 @@ function make(){
  const finance=panel('Fee Collection Overview',`<div class="z7-finance"><div class="z7-ring" id="z7FeeRing"><div class="z7-ringinner" id="z7FeeRate">—<small>Collection rate</small></div></div><div class="z7-finlist z7-loading" id="z7FeeSummary" aria-busy="true">Loading school finance…</div></div><div class="z7-chart-context">Recent confirmed payments (up to 100 records)</div>${chart('Loading fee collections…','z7FinanceChart')}`,'pm24_28','Open Finance');
  const calendar=panel('School Calendar & Notices',`<div class="z7-tabs"><button type="button" class="selected" data-z7-tab="Upcoming">Upcoming</button><button type="button" data-z7-tab="Notices">Notices</button><button type="button" data-z7-tab="Events">Events</button></div><div class="z7-empty" id="z7Calendar">No upcoming school activities loaded</div>`,'announcements');
  host.innerHTML=`<div class="z7">${sidebar}${toolbar}<div class="z7-workspace"><div class="z7-bubbles" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div><div class="z7-heading"><div><h1>School Command Centre</h1><p id="z7Subtitle">Live school operations • ${esc(getSchool())}</p><p class="z7-live-status"><span class="z7-live-dot"></span><span id="z7LiveStatus">Live school operations</span></p></div><div class="z7-heading-right"><div class="z7-date" id="z7Date"></div><button type="button" id="z7Refresh" class="z7-refresh">Refresh data</button>${button('+ Quick Actions ⌄','pm24_4','z7-quick')}</div></div><div class="z7-kpis">${metric('Learners','learners','z7Learners','pm24_4','Enrolled learners','#38bdf8')}${metric('Staff','staff','z7Staff','pm24_3','Registered personnel','#2dd4bf')}${metric('Attendance','attendance','z7Attendance','pm24_13','Daily attendance','#60a5fa')}${metric('Fee Collection','finance','z7Fees','pm24_28','School finance','#f0c465')}${metric('Assessments','assessments','z7Assessments','pm24_7','Assessment records','#4ade80')}${metric('Pending Tasks','tasks','z7Tasks','pm24_2','Review workflows','#a78bfa')}</div><div class="z7-grid">${performance}${attendance}${approvals}</div><div class="z7-grid">${activity}${finance}${calendar}</div><div class="z7-sectiontitle">Module Shortcuts · Live Control System</div><div class="z7-shortcuts">${shortcuts.map(([name,target,tag,hue,iconKey],i)=>`<button type="button" class="z7-shortcut z7-live-tile" data-z7-target="${target}" style="--c:${hue};--d:${i*60}ms;"><span class="z7-shortcut-medal"><span class="z7-medal-bubbles"><i></i><i></i><i></i><i></i></span><svg class="z7-shortcut-svg" viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${moduleIcons[iconKey]}</svg></span><span class="z7-shortcut-meta"><strong>${name}</strong><small>${tag}</small></span></button>`).join('')}</div></div></div>`;
+ if(teacherRole){
+  const dashboard=host.querySelector('.z7');
+  dashboard?.classList.add('z7-teacher-view');
+  host.querySelector('.z7-kpis')?.remove();
+  host.querySelectorAll('.z7-grid').forEach(section=>section.remove());
+  host.querySelectorAll('.z7-side .z7-nav').forEach(section=>{
+   section.querySelectorAll('button[data-z7-target]').forEach(button=>{
+    if(button.dataset.z7Target!=='home'&&!teacherTargets.has(button.dataset.z7Target))button.remove();
+   });
+   if(!section.querySelector('button')){
+    section.previousElementSibling?.classList.contains('z7-navhead')&&section.previousElementSibling.remove();
+    section.remove();
+   }
+  });
+  host.querySelectorAll('.z7-shortcut[data-z7-target]').forEach(button=>{
+   if(!teacherTargets.has(button.dataset.z7Target))button.remove();
+  });
+  host.querySelectorAll('.z7-toolbar [data-z7-target]').forEach(button=>{
+   if(!teacherTargets.has(button.dataset.z7Target))button.remove();
+  });
+  host.querySelector('#z7Refresh')?.remove();
+  host.querySelector('.z7-heading-right [data-z7-target]')?.remove();
+  const title=host.querySelector('.z7-sectiontitle');
+  if(title)title.textContent='Your teaching modules';
+  const guide=document.createElement('section');
+  guide.className='z7-teacher-guide';
+  guide.innerHTML='<h2>Teaching workspace</h2><p>Use the assigned academic modules in the sidebar or the shortcuts below. School finance and administration modules are not part of this workspace.</p>';
+  host.querySelector('.z7-heading')?.insertAdjacentElement('afterend',guide);
+ }
  const today=$('z7Date');if(today)today.textContent=new Intl.DateTimeFormat('en-KE',{weekday:'long',day:'numeric',month:'long',year:'numeric'}).format(new Date());
- const user=(()=>{try{return JSON.parse(localStorage.getItem('user')||'{}')}catch{return {}}})();
  const name=[user.first_name,user.middle_name,user.last_name].filter(Boolean).join(' ').trim();
  if($('z7User'))$('z7User').textContent=name||user.name||user.email||'Signed-in user';
  if($('z7Role'))$('z7Role').textContent=user.role?String(user.role).replaceAll('_',' '):'Role unavailable';
@@ -493,6 +527,7 @@ function make(){
    node.innerHTML=`<div class="z7-table-wrap"><table class="z7-table"><thead><tr><th>#</th><th>Learner / Staff</th><th>Activity</th><th>Date & Time</th><th>Status</th></tr></thead><tbody>${rows.map((row,index)=>`<tr><td>${index+1}</td><td>${esc(row.person)}</td><td>${esc(row.activity)}</td><td>${esc(row.timed?dateTimeLabel(row.date):dateLabel(row.date))}</td><td><span class="z7-activity-status">${esc(String(row.status||'Recorded').replaceAll('_',' '))}</span></td></tr>`).join('')}</tbody></table></div>`;
   };
   const load=async()=>{
+   if(teacherRole)return;
    if(loading){queued=true;return;}
    loading=true;queued=false;
    setDashboardBusy(true);

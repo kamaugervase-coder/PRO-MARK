@@ -237,6 +237,34 @@ body:has(.z7) .z7 input:focus-visible{
     background-position:0 0!important;
   }
 }
+
+body:has(.z7-teacher-view) .z7-teacher-view .z7-teacher-guide{
+  margin:0 0 22px;
+  padding:22px 24px;
+  border:1px solid var(--zd-border);
+  border-left:4px solid var(--zd-teal);
+  border-radius:10px;
+  background:var(--zd-surface);
+  box-shadow:var(--zd-shadow);
+}
+body:has(.z7-teacher-view) .z7-teacher-view .z7-teacher-guide h2{
+  margin:0 0 6px;
+  color:var(--zd-forest);
+  font-size:18px;
+}
+body:has(.z7-teacher-view) .z7-teacher-view .z7-teacher-guide p{
+  margin:0;
+  color:var(--zd-muted);
+  line-height:1.6;
+}
+body:has(.z7-teacher-view) .z7-teacher-view .z7-shortcuts{
+  margin-top:12px;
+}
+@media(max-width:600px){
+  body:has(.z7-teacher-view) .z7-teacher-view .z7-teacher-guide{
+    padding:18px;
+  }
+}
 /* Readable text layer: keeps every dashboard label legible where an earlier theme sets a clashing background or text colour. */
 html body:has(.z7) .z7 .z7-kpi:nth-child(n){background:linear-gradient(135deg,var(--g1),var(--g2))!important;border:0!important;color:oklch(.99 0 0)!important}
 html body:has(.z7) .z7 .z7-kpi:nth-child(4){--g1:oklch(.5 .12 65);--g2:oklch(.4 .1 50)}

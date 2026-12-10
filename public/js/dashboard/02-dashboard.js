@@ -99,6 +99,9 @@ function applyRoleView(){
   const people=$('people');if(people)people.classList.toggle('role-hidden',!(isAdmin||isClassTeacher||isLeadership));
   const leadership=$('leadership');if(leadership)leadership.classList.toggle('role-hidden',!isAdmin);
   const nav=$('navTabs');
+  const teacherNavTargets=isClassTeacher
+    ?new Set(['pm24_4','pm24_7','pm24_8','pm24_9','pm24_11','pm24_12','pm24_13','pm24_15','pm24_25','pm24_26','results','merit','reports','people','resources','classLists'])
+    :new Set(['pm24_8','pm24_9','pm24_25','pm24_26','resources','classLists']);
   if(nav){nav.querySelectorAll('button[data-target]').forEach(b=>{
     const t=b.dataset.target;
     let allowed=isBursar?t==='pm24_28':true;
@@ -112,6 +115,7 @@ function applyRoleView(){
     if(t==='people') allowed=isAdmin||isClassTeacher||isLeadership;
     if(t==='resources') allowed=isAdmin||isLeadership||isClassTeacher||isAnyTeacher;
     if(t==='classLists') allowed=isAdmin||isClassTeacher||isLeadership||isTeacher;
+    if(isAnyTeacher)allowed=teacherNavTargets.has(t);
     b.classList.toggle('role-hidden',!allowed);
     b.disabled=!allowed;
   });}
@@ -220,7 +224,49 @@ async function loadUserControl(){
 }
 async function loadLeadership(){try{const r=await api(`/api/people/${sid}/leadership`);$('leadershipList').innerHTML=r.map(x=>`<div class="item assignment-card"><span><b>${x.first_name||''} ${x.last_name||''}</b><br><span class="muted small">${x.staff_no||''} · ${x.login_email||x.email||''}</span></span><span class="pill">${x.role.replaceAll('_',' ')}</span></div>`).join('')||'<div class="notice">No leadership roles assigned yet.</div>';}catch(e){$('leadershipList').innerHTML='<div class="notice">Leadership information is available to authorized administrators.</div>';}}
 function renderAssignments(){const cq=$('assignmentClassFilter').value,tq=$('assignmentTeacherFilter').value,sq=$('assignmentSubjectFilter').value,q=($('assignmentSearch').value||'').toLowerCase(),period=state.academicPeriod;let rows=state.assignments.filter(x=>(!period||(String(x.academic_year_id)===period.yearId&&(!x.term_id||!period.termId||String(x.term_id)===period.termId)))&&(!cq||x.class_id===cq)&&(!tq||x.teacher_id===tq)&&(!sq||x.subject_id===sq)&&`${x.subject_name} ${x.class_name} ${x.teacher_first_name} ${x.teacher_last_name}`.toLowerCase().includes(q));$('assignmentSummary').textContent=`Showing ${rows.length} assignment${rows.length===1?'':'s'}; inactive assignments are retained for history.`;$('assignments').innerHTML=rows.map(x=>`<div class="item assignment-card"><span><b>${esc(x.subject_name)}</b><br><span class="muted small">${esc(x.class_name)} ${esc(x.stream||'')} · ${esc(x.level_name||'')} · ${esc(x.year_label)} ${esc(x.term_name||'All terms')}</span></span><span class="pill">${esc(x.teacher_first_name)} ${esc(x.teacher_last_name)} · ${x.is_active===false?'INACTIVE':'ACTIVE'}</span></div>`).join('')||'<div class="notice">No assignments match the filters.</div>';}
-function renderClassTeachers(list){const box=$('classTeachers');if(!box)return;const period=state.academicPeriod;const rows=(list||[]).filter(x=>x&&x.class_id&&(!period||(String(x.academic_year_id)===period.yearId&&(!x.term_id||!period.termId||String(x.term_id)===period.termId))));box.innerHTML=rows.map(x=>`<div class="item assignment-card"><span><b>${esc(x.teacher_first_name||'')} ${esc(x.teacher_last_name||'')}</b><br><span class="muted small">${esc(x.class_name||'')} ${esc(x.stream||'')} · ${esc(x.level_name||'')} · ${esc(x.year_label||'')} · ${esc(x.term_name||'All terms')}</span></span><span class="actions"><button type="button" class="btn mini class-teacher-select" data-teacher-id="${x.teacher_id}" data-class-id="${x.class_id}">Manage</button></span></div>`).join('')||'<div class="notice">No Class Teacher assignments found.</div>';}
+function renderClassTeachers(list){
+ const box=$('classTeachers');if(!box)return;
+ const rows=(list||[]).filter(x=>x&&x.class_id);
+ const candidates=(state.teachers||[]).filter(teacher=>{
+  if(!teacher.user_id||teacher.is_active===false)return false;
+  const accountRoles=String(teacher.account_roles||'').split(',').map(role=>role.trim().toUpperCase());
+  return accountRoles.every(role=>['TEACHER','CLASS_TEACHER','NO LOGIN ROLE'].includes(role));
+ });
+ box.innerHTML=rows.map((x,index)=>{
+  const teacherName=[x.teacher_first_name,x.teacher_last_name].filter(Boolean).join(' ')||'Teacher';
+  const className=[x.class_name,x.stream].filter(Boolean).join(' ')||state.classes.find(cls=>String(cls.id)===String(x.class_id))?.name||'Class';
+  const options=candidates.filter(teacher=>String(teacher.id)!==String(x.teacher_id))
+   .map(teacher=>`<option value="${esc(teacher.id)}">${esc([teacher.first_name,teacher.last_name].filter(Boolean).join(' '))} · ${esc(teacher.staff_no||'')}</option>`).join('');
+  return `<div class="item assignment-card class-teacher-card" data-assignment-id="${esc(x.id||index)}">
+   <span><b>${esc(teacherName)} · CLASS TEACHER</b><br><span class="muted small">Class: ${esc(className)} · ${esc(x.level_name||'')} · ${esc(x.year_label||'')} · ${esc(x.term_name||'All terms')}</span></span>
+   <span class="actions" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+    <button type="button" class="btn mini secondary class-teacher-select" data-teacher-id="${esc(x.teacher_id)}" data-class-id="${esc(x.class_id)}">Manage</button>
+    <label class="small">Change Class Teacher
+     <select class="class-teacher-replacement" aria-label="Choose replacement Class Teacher for ${esc(className)}">
+      <option value="">Select teacher…</option>${options}
+     </select>
+    </label>
+    <button type="button" class="btn mini class-teacher-reassign" data-teacher-id="${esc(x.teacher_id)}" data-class-id="${esc(x.class_id)}" data-year-id="${esc(x.academic_year_id)}" data-term-id="${esc(x.term_id||'')}" ${options?'':'disabled'}>Save change</button>
+   </span>
+  </div>`;
+ }).join('')||'<div class="notice">No Class Teacher assignments found for this school.</div>';
+}
+safeOn('classTeachers','click',async event=>{
+ const button=event.target.closest('.class-teacher-reassign');if(!button)return;
+ const card=button.closest('.class-teacher-card'),select=card?.querySelector('.class-teacher-replacement'),teacherId=select?.value;
+ if(!teacherId)return alert('Select a replacement teacher first.');
+ const classLabel=card.querySelector('.muted')?.textContent?.trim()||'this class';
+ if(!confirm(`Change the Class Teacher for ${classLabel}?`))return;
+ button.disabled=true;
+ try{
+  await api(`/api/people/${sid}/class-teachers`,{method:'POST',body:{
+   teacher_id:teacherId,class_id:button.dataset.classId,
+   academic_year_id:button.dataset.yearId,term_id:button.dataset.termId||''
+  }});
+  await load();
+  alert('Class Teacher assignment updated.');
+ }catch(error){alert(error.message);button.disabled=false;}
+});
 async function openLearner(id){
  const l=state.learners.find(x=>String(x.id)===String(id));if(!l)return;
  const modal=$('profileModal');modal.classList.add('open');modal.setAttribute('aria-hidden','false');
@@ -687,7 +733,7 @@ function wireTeacherAssignmentManager(){safeOn('tamTeacher','change',renderTeach
 function wireAssignmentForms(){safeOn('assignForm','submit',async e=>{e.preventDefault();try{await saveTeacherSubjectAssignment(Object.fromEntries(new FormData(e.target)));e.target.reset();await load();alert('Subject teacher assignment saved.');}catch(x){alert(x.message);}});safeOn('classTeacherForm','submit',async e=>{e.preventDefault();try{await api(`/api/people/${sid}/class-teachers`,{method:'POST',body:Object.fromEntries(new FormData(e.target))});e.target.reset();await load();alert('Class teacher assignment saved.');}catch(x){alert(x.message);}});safeOn('teacherAccountForm','submit',async e=>{e.preventDefault();try{await api(`/api/people/${sid}/teacher-accounts`,{method:'POST',body:Object.fromEntries(new FormData(e.target))});alert('Teacher login created successfully.');}catch(x){alert(x.message);}});safeOn('assignmentClassFilter','change',renderAssignments);safeOn('assignmentTeacherFilter','change',renderAssignments);safeOn('assignmentSubjectFilter','change',renderAssignments);safeOn('assignmentSearch','input',renderAssignments);safeOn('leadershipForm','submit',async e=>{e.preventDefault();try{await api(`/api/people/${sid}/leadership`,{method:'POST',body:Object.fromEntries(new FormData(e.target))});e.target.reset();await load();alert('Leadership role assigned.');}catch(x){alert(x.message);}});}
 async function loadAssessmentClassSubjects(){
  const y=$('asYear')?.value,t=$('asTerm')?.value,classIds=[...($('asClass')?.selectedOptions||[])].map(option=>String(option.value)).filter(Boolean),box=$('assessmentSubjects'); if(!box)return;
- if(!y||!t||!classIds.length){box.innerHTML='<div class="notice">Select an academic year, term and one or more classes.</div>';return;}
+ if(!y||!t||!classIds.length){box.innerHTML='<div class="notice">Select an academic year, term and one or more classes. Saved assessments for the selected term are shown below.</div>';await loadConfiguredAssessments();return;}
  try{
   const grouped=await Promise.all(classIds.map(async classId=>({classId,rows:await api(`/api/assessments/${sid}/${y}/${t}/class/${classId}/subjects`)})));
   box.innerHTML=grouped.map(group=>{const cls=state.classes.find(item=>String(item.id)===group.classId);return `<div class="assessment-class-subjects"><b>${esc(cls?`${cls.name} ${cls.stream||''}`:'Selected class')}</b><div class="notice">${group.rows.length} subject(s) will receive the selected assessments.</div><div class="assessment-subject-list">${group.rows.map(x=>`<span class="pill">${esc(x.name)} · ${esc(x.code||'')}</span>`).join(' ')||'<span class="muted small">No subjects assigned.</span>'}</div></div>`;}).join('');
@@ -721,7 +767,7 @@ async function loadConfiguredAssessments(){
   const deadlines=[...new Set(items.map(a=>a.deadline_at?new Date(a.deadline_at).toISOString():''))];
   return {representative,items,subjects,maxima,statuses,deadlines};
  }).sort((a,b)=>configuredAssessmentLabel(a.representative).localeCompare(configuredAssessmentLabel(b.representative)));
- box.innerHTML=grouped.length?`<div class="table-wrap"><table><thead><tr><th>Class</th><th>Subjects combined</th><th>Assessment</th><th>Max mark</th><th>Status / marks entry</th><th>Deadline</th><th>Action</th></tr></thead><tbody>${grouped.map(g=>{const x=g.representative,scopeClass=x.class_id||'',name=configuredAssessmentLabel(x),allDeadlines=g.deadlines.length===1,status=g.statuses.length===1?g.statuses[0]:'MIXED',nextStatus=status==='OPEN'?'CLOSED':'OPEN';return `<tr><td>${esc(x.class_name||'Class-wide')}</td><td>${g.subjects.size?`${g.subjects.size} subject${g.subjects.size===1?'':'s'}`:'All subjects'}</td><td><b>${esc(name)}</b><br><span class="muted small">${esc(x.assessment_type||'')}</span></td><td>${g.maxima.length===1?esc(g.maxima[0]):'Varies by subject'}</td><td><span class="pill">${esc(status)}</span> <button class="btn secondary mini toggle-configured-assessment" type="button" data-assessment-id="${esc(x.id)}" data-class-id="${esc(scopeClass)}" data-year-id="${esc(y)}" data-term-id="${esc(t)}" data-status="${esc(status==='MIXED'?'CLOSED':status)}">${nextStatus==='OPEN'?'Activate':'Disable'}</button></td><td><input class="admin-assessment-deadline" type="datetime-local" data-assessment-id="${esc(x.id)}" value="${localDateTimeValue(allDeadlines?g.deadlines[0]:'')}"></td><td><button class="btn secondary edit-configured-assessment" type="button" data-assessment-id="${esc(x.id)}" data-class-id="${esc(scopeClass)}" data-year-id="${esc(y)}" data-term-id="${esc(t)}" data-name="${esc(name)}" data-max="${esc(g.maxima.length===1?g.maxima[0]:x.max_mark)}" data-weight="${esc(x.weight||0)}">Edit</button> <button class="btn danger mini remove-configured-assessment" type="button" data-assessment-id="${esc(x.id)}" data-class-id="${esc(scopeClass)}" data-year-id="${esc(y)}" data-term-id="${esc(t)}">Remove</button></td></tr>`}).join('')}</tbody></table></div>`:'<div class="notice">No assessments have been configured for the selected class and term.</div>';
+ box.innerHTML=grouped.length?`<div class="table-wrap"><table><thead><tr><th>Class / stream</th><th>Subjects combined</th><th>Assessment</th><th>Max mark</th><th>Status / marks entry</th><th>Deadline</th><th>Action</th></tr></thead><tbody>${grouped.map(g=>{const x=g.representative,scopeClass=x.class_id||'',name=configuredAssessmentLabel(x),allDeadlines=g.deadlines.length===1,status=g.statuses.length===1?g.statuses[0]:'MIXED',nextStatus=status==='OPEN'?'CLOSED':'OPEN',classLabel=[x.class_name,x.stream].filter(Boolean).join(' ')||'Class-wide';return `<tr><td>${esc(classLabel)}</td><td>${g.subjects.size?`${g.subjects.size} subject${g.subjects.size===1?'':'s'}`:'All subjects'}</td><td><b>${esc(name)}</b><br><span class="muted small">${esc(x.assessment_type||'')}</span></td><td>${g.maxima.length===1?esc(g.maxima[0]):'Varies by subject'}</td><td><span class="pill">${esc(status)}</span> <button class="btn secondary mini toggle-configured-assessment" type="button" data-assessment-id="${esc(x.id)}" data-class-id="${esc(scopeClass)}" data-year-id="${esc(y)}" data-term-id="${esc(t)}" data-status="${esc(status==='MIXED'?'CLOSED':status)}">${nextStatus==='OPEN'?'Activate':'Disable'}</button></td><td><input class="admin-assessment-deadline" type="datetime-local" data-assessment-id="${esc(x.id)}" value="${localDateTimeValue(allDeadlines?g.deadlines[0]:'')}"></td><td><button class="btn secondary edit-configured-assessment" type="button" data-assessment-id="${esc(x.id)}" data-class-id="${esc(scopeClass)}" data-year-id="${esc(y)}" data-term-id="${esc(t)}" data-name="${esc(name)}" data-max="${esc(g.maxima.length===1?g.maxima[0]:x.max_mark)}" data-weight="${esc(x.weight||0)}">Edit</button> <button class="btn danger mini remove-configured-assessment" type="button" data-assessment-id="${esc(x.id)}" data-class-id="${esc(scopeClass)}" data-year-id="${esc(y)}" data-term-id="${esc(t)}" aria-label="Remove ${esc(name)} from ${esc(classLabel)}">Remove</button></td></tr>`}).join('')}</tbody></table></div>`:'<div class="notice">No assessments have been configured for the selected class and term.</div>';
  if(classIds.length===1)await loadMeritConfiguration(y,t,classIds[0]);else $('meritUnifiedMount').innerHTML='<div class="notice">Select exactly one class to edit its overall merit configuration. Multi-class assessment setup remains available above.</div>';
  }catch(e){box.innerHTML=`<div class="notice">Unable to load configured assessments: ${esc(e.message)}</div>`;}
 }
@@ -740,8 +786,10 @@ async function loadMeritConfiguration(yearId,termId,classId){
    const cat=type.startsWith('CAT')||/\bCAT\b|CONTINUOUS/i.test(name);
    const displayName=standardNames[type]||name;
    const key=standardNames[type]?`EXAM:${type}`:`${cat?'CAT':'EXAM'}:${name.toUpperCase().replace(/\s+/g,' ')}`;
-   if(!grouped.has(key))grouped.set(key,{key,name:displayName,cat,ids:[],include:a.include_in_final!==false});
-   grouped.get(key).ids.push(String(a.id));
+   if(!grouped.has(key))grouped.set(key,{key,name:displayName,cat,ids:[],maxMarks:[],include:a.include_in_final!==false});
+   const group=grouped.get(key);
+   group.ids.push(String(a.id));
+   group.maxMarks.push(Number(a.max_mark));
   }
   meritSetupGroups=[...grouped.values()].sort((a,b)=>a.cat===b.cat?a.name.localeCompare(b.name):a.cat?1:-1);
   const profile=setup.profile,selectedIds=new Set((profile?.selected_assessment_ids||[]).map(String));
@@ -750,10 +798,28 @@ async function loadMeritConfiguration(yearId,termId,classId){
   const selectedGroups=meritSetupGroups.filter(g=>defaults.includes(g));
   const fallbackWeight=selectedGroups.length?100/selectedGroups.length:0;
   const mode=profile?.cat_group_mode||'INDIVIDUAL';
-  box.innerHTML=`<p class="muted small">Approve the exams that count in <b>overall term merit</b> and the report-card term average. Only approved exams with recorded marks are averaged; unfinished exams and exams you leave unchecked do not count. Every configured exam and CAT still appears in the subject results, while unapproved CATs remain available for separate CAT merit lists.</p><div class="table-wrap"><table><thead><tr><th>Approved for term average</th><th>Exam / CAT</th><th>Type</th><th>Weight (%)</th></tr></thead><tbody>${meritSetupGroups.map((g,i)=>{const checked=profile?g.ids.some(id=>selectedIds.has(id)):!g.cat&&g.include;const weight=Number(currentWeights[g.ids.find(id=>currentWeights[id]!==undefined)]??fallbackWeight);return `<tr><td><input type="checkbox" class="merit-assessment-selected" data-group="${i}" ${checked?'checked':''} aria-label="Approve ${esc(g.name)} for the term average"></td><td><b>${esc(g.name)}</b></td><td>${g.cat?'CAT':'Main exam'}</td><td><input type="number" class="merit-assessment-weight" data-group="${i}" min="0" max="100" step="0.01" value="${weight.toFixed(2)}"></td></tr>`}).join('')||'<tr><td colspan="4">No exams or CATs are configured for this class and term.</td></tr>'}</tbody></table></div><div class="grid"><label>Overall merit calculation<select id="meritCalculationMode"><option value="INDIVIDUAL">Equal contribution for each selected exam</option><option value="CAT_GROUP">Treat all selected CATs as one averaged group</option><option value="CUSTOM">Use custom percentage weights</option></select></label></div><p id="meritConfigurationStatus" class="notice" aria-live="polite">${profile?'Saved merit configuration loaded.':'Default: include main exams and keep CATs separate from overall merit.'}</p><button class="btn primary" id="saveMeritConfiguration" type="button">Save approved exams and term average</button>`;
+  box.innerHTML=`<p class="muted small">Approve the exams that count in <b>overall term merit</b> and the report-card term average. Only approved exams with recorded marks are averaged; unfinished exams and exams you leave unchecked do not count. Every configured exam and CAT still appears in the subject results, while unapproved CATs remain available for separate CAT merit lists.</p><div class="table-wrap"><table><thead><tr><th>Approved for term average</th><th>Exam / CAT</th><th>Type</th><th>Maximum mark</th><th>Weight (%)</th></tr></thead><tbody>${meritSetupGroups.map((g,i)=>{const checked=profile?g.ids.some(id=>selectedIds.has(id)):!g.cat&&g.include;const weight=Number(currentWeights[g.ids.find(id=>currentWeights[id]!==undefined)]??fallbackWeight),maxMarks=[...new Set(g.maxMarks.filter(Number.isFinite))];return `<tr><td><input type="checkbox" class="merit-assessment-selected" data-group="${i}" ${checked?'checked':''} aria-label="Approve ${esc(g.name)} for the term average"></td><td><b>${esc(g.name)}</b></td><td>${g.cat?'CAT':'Main exam'}</td><td>${maxMarks.length===1?esc(maxMarks[0]):maxMarks.length?'Varies by subject':'—'}</td><td><input type="number" class="merit-assessment-weight" data-group="${i}" min="0" max="100" step="0.01" value="${weight.toFixed(2)}"></td></tr>`}).join('')||'<tr><td colspan="5">No exams or CATs are configured for this class and term.</td></tr>'}</tbody></table></div><p class="muted small">To average raw marks across exams with different maximums, set weights in proportion to each maximum mark. For example, 50 + 100 + 50 marks becomes 25% + 50% + 25%, so a total score out of 200 is scaled to 100.</p><div class="actions"><button type="button" class="btn secondary" id="useMaxMarkWeights">Use maximum-mark proportions</button><button class="btn primary" id="saveMeritConfiguration" type="button">Save approved exams and term average</button></div><div class="grid"><label>Overall merit calculation<select id="meritCalculationMode"><option value="INDIVIDUAL">Equal contribution for each selected exam</option><option value="CAT_GROUP">Treat all selected CATs as one averaged group</option><option value="CUSTOM">Use custom percentage weights</option></select></label></div><p id="meritConfigurationStatus" class="notice" aria-live="polite">${profile?'Saved merit configuration loaded.':'Default: include main exams and keep CATs separate from overall merit.'}</p>`;
   $('meritCalculationMode').value=mode;
   const setWeightInputs=()=>box.querySelectorAll('.merit-assessment-weight').forEach(input=>input.disabled=$('meritCalculationMode').value!=='CUSTOM');
   $('meritCalculationMode').addEventListener('change',setWeightInputs);setWeightInputs();
+  $('useMaxMarkWeights').addEventListener('click',()=>{
+   const status=$('meritConfigurationStatus'),chosen=[...box.querySelectorAll('.merit-assessment-selected:checked')].map(input=>meritSetupGroups[Number(input.dataset.group)]).filter(Boolean);
+   if(!chosen.length){status.textContent='Select at least one exam or CAT first.';return;}
+   if(chosen.some(group=>new Set(group.maxMarks.filter(Number.isFinite)).size!==1||!group.maxMarks.length)){
+    status.textContent='Maximum marks differ by subject for at least one selected assessment. Make each assessment maximum consistent before using this option.';
+    status.setAttribute('role','alert');return;
+   }
+   const maxima=chosen.map(group=>group.maxMarks[0]),total=maxima.reduce((sum,value)=>sum+value,0);
+   if(!Number.isFinite(total)||total<=0){status.textContent='Selected assessments need valid maximum marks greater than zero.';status.setAttribute('role','alert');return;}
+   let assigned=0;
+   chosen.forEach((group,index)=>{
+    const weight=index===chosen.length-1?100-assigned:Math.round(maxima[index]/total*10000)/100;
+    assigned+=weight;
+    box.querySelector(`.merit-assessment-weight[data-group="${meritSetupGroups.indexOf(group)}"]`).value=weight.toFixed(2);
+   });
+   $('meritCalculationMode').value='CUSTOM';setWeightInputs();
+   status.removeAttribute('role');status.textContent=`Maximum-mark proportions applied (${maxima.join(' + ')} = ${total} total marks). Save to use them for term merit and report-card averages.`;
+  });
   $('saveMeritConfiguration').addEventListener('click',async()=>{
    const status=$('meritConfigurationStatus'),chosen=[...box.querySelectorAll('.merit-assessment-selected:checked')].map(input=>meritSetupGroups[Number(input.dataset.group)]).filter(Boolean);
    const ids=[...new Set(chosen.flatMap(g=>g.ids))],selectedMode=$('meritCalculationMode').value,weights={};
@@ -2829,6 +2895,8 @@ async function renderTimetableWorkspace(){
 }
 async function renderExportModule(){const d=await api(`/api/operations/${sid}/export/summary`);$('pm24Data').innerHTML=`<div class="analytics-kpis"><div class="analytics-kpi"><span>Learners</span><strong>${d.learners.length}</strong></div><div class="analytics-kpi"><span>Teachers</span><strong>${d.teachers.length}</strong></div><div class="analytics-kpi"><span>Classes</span><strong>${d.classes.length}</strong></div><div class="analytics-kpi"><span>Subjects</span><strong>${d.subjects.length}</strong></div></div><div class="notice">This export is scoped to the selected school and contains the connected academic/people/assignment dataset.</div><button class="btn primary" id="downloadSchoolExport">DOWNLOAD SCHOOL EXPORT (JSON)</button>`;$('downloadSchoolExport').onclick=()=>{const blob=new Blob([JSON.stringify(d,null,2)],{type:'application/json'});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=`ZELIMU-CBC-${String(d.school?.code||'SCHOOL').replace(/[^A-Z0-9_-]/gi,'-')}-EXPORT.json`;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),4000);};}
 async function renderAuditModule(){const d=await api(`/api/operations/${sid}/audit`);$('pm24Data').innerHTML=`<div class="table-wrap"><table><thead><tr><th>Time</th><th>User</th><th>Action</th><th>Entity</th><th>Details</th></tr></thead><tbody>${d.map(x=>`<tr><td>${esc(new Date(x.created_at).toLocaleString())}</td><td>${esc(x.email||'—')}</td><td>${esc(x.action)}</td><td>${esc(x.entity_type||'—')}</td><td>${esc(JSON.stringify(x.details||{}))}</td></tr>`).join('')||'<tr><td colspan="5">No audit events recorded.</td></tr>'}</tbody></table></div>`;}
+window.zelimuRefreshAssessmentSetup=loadAssessmentClassSubjects;
+window.addEventListener('zelimu:dashboard-data-loaded',()=>loadAssessmentClassSubjects(),{once:true});
 document.querySelectorAll('#navTabs button[data-target^="pm24_"]').forEach(b=>b.addEventListener('click',()=>openPM24(Number(b.dataset.target.split('_')[1]))));
 document.querySelectorAll('.pm-workflow-link[data-jump]').forEach(b=>b.addEventListener('click',()=>{const id=b.dataset.jump;showSection(id);setTimeout(()=>document.getElementById(id)?.scrollIntoView({behavior:'smooth',block:'start'}),40);}));
 wireAllCore();load().then(()=>window.dispatchEvent(new CustomEvent('zelimu:dashboard-data-loaded'))).catch(e=>{console.error('Dashboard load error:',e);document.body.insertAdjacentHTML('afterbegin',`<div class="notice" style="margin:10px">Dashboard error: ${e.message}</div>`);});

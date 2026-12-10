@@ -5,6 +5,7 @@ assert.equal(subjectResult(marks,['op','c1','c5','mid','end'],'CAT_GROUP',['c1',
 assert.equal(subjectResult(marks,['op','c1','c5','mid','end'],'INDIVIDUAL',['c1','c5']).score,80);
 assert.equal(subjectResult(marks,['c1'],'INDIVIDUAL',['c1']).score,70);
 assert.equal(subjectResult(marks,['op','mid','end'],'CUSTOM',[],{op:20,mid:30,end:50}).score,81.5);
+assert.equal(subjectResult([{assessment_id:'opener',percent:100},{assessment_id:'mid',percent:100},{assessment_id:'end',percent:0}],['opener','mid','end'],'CUSTOM',[],{opener:25,mid:50,end:25}).score,75);
 assert.equal(subjectResult(marks,['op','c1','mid','end'],'CUSTOM',['c1'],{op:10,c1:20,mid:30,end:40}).score,79.5);
 assert.equal(subjectResult(marks,['op','c1','mid'],'INDIVIDUAL',['c1']).score,75);
 assert.equal(subjectResult(marks,['op','c2'],'INDIVIDUAL',['c2']).complete,false);

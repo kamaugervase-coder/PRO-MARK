@@ -42,7 +42,7 @@ function initializeAssessmentHub(){
  hub.querySelector('.ah-status b').textContent=`${visibleCards.length} WORKSPACES READY`;
  visibleCards.forEach(([name,desc,target,short,tag,hue,icon],i)=>{const b=document.createElement('button');b.type='button';b.className='ah-tile'+(icon==='history'?' ah-wide':'');b.style.setProperty('--c',hue);b.style.setProperty('--d',(i*70)+'ms');b.title=name+' — '+desc;b.innerHTML='<span class="ah-step">'+String(i+1).padStart(2,'0')+'</span><span class="ah-medal"><span class="ah-bubbles"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span><svg class="ah-icon" viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+icons[icon]+'</svg></span><span class="ah-name">'+short+'<small>'+tag+'</small></span>';b.addEventListener('click',()=>{
   if(target==='setup'&&!admin)return;
-  if(target==='setup'){openPane(target);return;}
+  if(target==='setup'){openPane(target);window.zelimuRefreshAssessmentSetup?.();return;}
   if(target==='teacherMarking' && document.getElementById('teacherMarking')?.classList.contains('teacher-only') && !document.getElementById('teacherMarking')?.offsetParent){alert('Teacher Mark Entry is available to authorised teachers. Administrators can manage marks and assignments in the other workspaces.');return;}
   if(typeof showSection==='function'){showSection(target);addAssessmentBackButton(target);document.getElementById(target)?.scrollIntoView({block:'start'});}else{alert('Workspace navigation is not ready. Please refresh.');}
  });grid.appendChild(b)});
