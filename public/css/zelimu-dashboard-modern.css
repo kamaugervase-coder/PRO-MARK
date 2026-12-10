@@ -265,6 +265,17 @@ body:has(.z7-teacher-view) .z7-teacher-view .z7-shortcuts{
     padding:18px;
   }
 }
+body .assessment-merit-settings .merit-assessment-weight{
+  min-width:100px;
+  width:100%;
+}
+body .assessment-merit-settings .merit-assessment-contribution{
+  display:block;
+  margin-top:5px;
+  color:var(--zd-forest);
+  font-size:12px;
+  font-weight:700;
+}
 /* Readable text layer: keeps every dashboard label legible where an earlier theme sets a clashing background or text colour. */
 html body:has(.z7) .z7 .z7-kpi:nth-child(n){background:linear-gradient(135deg,var(--g1),var(--g2))!important;border:0!important;color:oklch(.99 0 0)!important}
 html body:has(.z7) .z7 .z7-kpi:nth-child(4){--g1:oklch(.5 .12 65);--g2:oklch(.4 .1 50)}

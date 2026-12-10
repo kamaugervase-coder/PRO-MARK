@@ -771,7 +771,7 @@ async function loadConfiguredAssessments(){
  if(classIds.length===1)await loadMeritConfiguration(y,t,classIds[0]);else $('meritUnifiedMount').innerHTML='<div class="notice">Select exactly one class to edit its overall merit configuration. Multi-class assessment setup remains available above.</div>';
  }catch(e){box.innerHTML=`<div class="notice">Unable to load configured assessments: ${esc(e.message)}</div>`;}
 }
-function assessmentDefinitionRow(kind='MAIN',name=''){const tr=document.createElement('tr');tr.className='assessment-definition';tr.innerHTML=`<td><select class="assessment-kind"><option value="MAIN">Main exam</option><option value="CAT">CAT</option></select></td><td><input class="assessment-name" maxlength="60" required></td><td><input class="assessment-max" type="number" min="0.01" step="0.01" value="100" required></td><td><input class="assessment-enabled" type="checkbox" checked aria-label="Enable marks for this assessment now"></td><td><button class="btn danger mini remove-assessment-definition" type="button">Remove</button></td>`;tr.querySelector('.assessment-kind').value=kind;tr.querySelector('.assessment-name').value=name;return tr;}
+function assessmentDefinitionRow(kind='MAIN',name=''){const tr=document.createElement('tr');tr.className='assessment-definition';const suggestedMax=String(name).trim().toUpperCase()==='OPENER'?50:100;tr.innerHTML=`<td><select class="assessment-kind"><option value="MAIN">Main exam</option><option value="CAT">CAT</option></select></td><td><input class="assessment-name" maxlength="60" required></td><td><input class="assessment-max" type="number" min="0.01" step="0.01" value="${suggestedMax}" required></td><td><input class="assessment-enabled" type="checkbox" checked aria-label="Enable marks for this assessment now"></td><td><button class="btn danger mini remove-assessment-definition" type="button">Remove</button></td>`;tr.querySelector('.assessment-kind').value=kind;tr.querySelector('.assessment-name').value=name;return tr;}
 let meritSetupGroups=[];
 async function loadMeritConfiguration(yearId,termId,classId){
  const box=$('meritUnifiedMount');if(!box)return;
@@ -798,14 +798,47 @@ async function loadMeritConfiguration(yearId,termId,classId){
   const selectedGroups=meritSetupGroups.filter(g=>defaults.includes(g));
   const fallbackWeight=selectedGroups.length?100/selectedGroups.length:0;
   const mode=profile?.cat_group_mode||'INDIVIDUAL';
-  box.innerHTML=`<p class="muted small">Approve the exams that count in <b>overall term merit</b> and the report-card term average. Only approved exams with recorded marks are averaged; unfinished exams and exams you leave unchecked do not count. Every configured exam and CAT still appears in the subject results, while unapproved CATs remain available for separate CAT merit lists.</p><div class="table-wrap"><table><thead><tr><th>Approved for term average</th><th>Exam / CAT</th><th>Type</th><th>Maximum mark</th><th>Weight (%)</th></tr></thead><tbody>${meritSetupGroups.map((g,i)=>{const checked=profile?g.ids.some(id=>selectedIds.has(id)):!g.cat&&g.include;const weight=Number(currentWeights[g.ids.find(id=>currentWeights[id]!==undefined)]??fallbackWeight),maxMarks=[...new Set(g.maxMarks.filter(Number.isFinite))];return `<tr><td><input type="checkbox" class="merit-assessment-selected" data-group="${i}" ${checked?'checked':''} aria-label="Approve ${esc(g.name)} for the term average"></td><td><b>${esc(g.name)}</b></td><td>${g.cat?'CAT':'Main exam'}</td><td>${maxMarks.length===1?esc(maxMarks[0]):maxMarks.length?'Varies by subject':'—'}</td><td><input type="number" class="merit-assessment-weight" data-group="${i}" min="0" max="100" step="0.01" value="${weight.toFixed(2)}"></td></tr>`}).join('')||'<tr><td colspan="5">No exams or CATs are configured for this class and term.</td></tr>'}</tbody></table></div><p class="muted small">To average raw marks across exams with different maximums, set weights in proportion to each maximum mark. For example, 50 + 100 + 50 marks becomes 25% + 50% + 25%, so a total score out of 200 is scaled to 100.</p><div class="actions"><button type="button" class="btn secondary" id="useMaxMarkWeights">Use maximum-mark proportions</button><button class="btn primary" id="saveMeritConfiguration" type="button">Save approved exams and term average</button></div><div class="grid"><label>Overall merit calculation<select id="meritCalculationMode"><option value="INDIVIDUAL">Equal contribution for each selected exam</option><option value="CAT_GROUP">Treat all selected CATs as one averaged group</option><option value="CUSTOM">Use custom percentage weights</option></select></label></div><p id="meritConfigurationStatus" class="notice" aria-live="polite">${profile?'Saved merit configuration loaded.':'Default: include main exams and keep CATs separate from overall merit.'}</p>`;
+  box.innerHTML=`<div class="grid"><label>Calculation method<select id="meritCalculationMode"><option value="INDIVIDUAL">Equal contribution per selected exam</option><option value="CAT_GROUP">Treat selected CATs as one averaged group</option><option value="CUSTOM">Set custom percentage contributions</option></select></label><div class="notice"><b>How contributions work:</b> the mark is first converted to a percentage of its maximum (for example, 20/50 = 40%). Equal mode gives each selected exam the same share. Custom mode lets you set each share; selected weights must total 100%.</div></div><p class="muted small">Select the assessments that count toward term merit and the report-card average. The table shows each maximum mark and the actual percentage contribution under the selected method. Disabled/unselected exams remain in subject results but do not count in the average.</p><div class="table-wrap"><table><thead><tr><th>Include in average</th><th>Exam / CAT</th><th>Type</th><th>Maximum mark (out of)</th><th>Custom weight / actual contribution (%)</th></tr></thead><tbody>${meritSetupGroups.map((g,i)=>{const checked=profile?g.ids.some(id=>selectedIds.has(id)):!g.cat&&g.include;const weight=Number(currentWeights[g.ids.find(id=>currentWeights[id]!==undefined)]??fallbackWeight),maxMarks=[...new Set(g.maxMarks.filter(Number.isFinite))];return `<tr><td><input type="checkbox" class="merit-assessment-selected" data-group="${i}" ${checked?'checked':''} aria-label="Include ${esc(g.name)} in the term average"></td><td><b>${esc(g.name)}</b></td><td>${g.cat?'CAT':'Main exam'}</td><td>${maxMarks.length===1?esc(maxMarks[0]):maxMarks.length?'Varies by subject':'—'}</td><td><input type="number" class="merit-assessment-weight" data-group="${i}" min="0" max="100" step="0.01" value="${weight.toFixed(2)}" aria-label="Custom contribution for ${esc(g.name)}"><small class="merit-assessment-contribution" data-group="${i}" aria-live="polite">Not included</small></td></tr>`}).join('')||'<tr><td colspan="5">No exams or CATs are configured for this class and term.</td></tr>'}</tbody></table></div><p id="meritContributionSummary" class="notice" aria-live="polite"></p><p class="muted small">To weight by the raw mark ranges, use maximum-mark proportions. Example: Opener /50 and End Term /100 gives 33.33% and 66.67%. You can also keep equal contribution or enter custom percentages.</p><div class="actions"><button type="button" class="btn secondary" id="useMaxMarkWeights">Use maximum-mark proportions</button><button class="btn primary" id="saveMeritConfiguration" type="button">Save approved exams and term average</button></div><p id="meritConfigurationStatus" class="notice" aria-live="polite">${profile?'Saved merit configuration loaded.':'Default: include main exams and keep CATs separate from overall merit.'}</p>`;
   $('meritCalculationMode').value=mode;
-  const setWeightInputs=()=>box.querySelectorAll('.merit-assessment-weight').forEach(input=>input.disabled=$('meritCalculationMode').value!=='CUSTOM');
-  $('meritCalculationMode').addEventListener('change',setWeightInputs);setWeightInputs();
+  const setWeightInputs=()=>{
+   const selected=[...box.querySelectorAll('.merit-assessment-selected:checked')]
+    .map(input=>meritSetupGroups[Number(input.dataset.group)]).filter(Boolean);
+   const cats=selected.filter(group=>group.cat),mains=selected.filter(group=>!group.cat);
+   const mode=$('meritCalculationMode').value;
+   const components=mode==='CAT_GROUP'?mains.length+(cats.length?1:0):selected.length;
+   const componentWeight=components?100/components:0;
+   box.querySelectorAll('.merit-assessment-weight').forEach(input=>{
+    const group=meritSetupGroups[Number(input.dataset.group)];
+    input.disabled=mode!=='CUSTOM';
+    const contribution=box.querySelector(`.merit-assessment-contribution[data-group="${input.dataset.group}"]`);
+    const included=selected.includes(group);
+    if(!included){contribution.textContent='Not included';return;}
+    const weight=mode==='CUSTOM'
+     ?Number(input.value)
+     :mode==='CAT_GROUP'&&group.cat&&cats.length
+      ?componentWeight/cats.length
+      :componentWeight;
+    contribution.textContent=Number.isFinite(weight)&&weight>=0
+     ?`${weight.toFixed(2)}% of average`
+     :'Enter a valid weight';
+   });
+   const summary=$('meritContributionSummary');
+   const total=mode==='CUSTOM'
+    ?selected.reduce((sum,group)=>sum+Number(box.querySelector(`.merit-assessment-weight[data-group="${meritSetupGroups.indexOf(group)}"]`)?.value),0)
+    :selected.length?100:0;
+   summary.textContent=!selected.length
+    ?'Select at least one exam or CAT to see its contribution.'
+    :`Selected contribution total: ${total.toFixed(2)}%${mode==='CUSTOM'?' (must equal 100%)':''}`;
+   summary.setAttribute('role',mode==='CUSTOM'&&Math.abs(total-100)>0.02?'alert':'status');
+  };
+  $('meritCalculationMode').addEventListener('change',setWeightInputs);
+  box.querySelectorAll('.merit-assessment-selected').forEach(input=>input.addEventListener('change',setWeightInputs));
+  box.querySelectorAll('.merit-assessment-weight').forEach(input=>input.addEventListener('input',setWeightInputs));
+  setWeightInputs();
   $('useMaxMarkWeights').addEventListener('click',()=>{
    const status=$('meritConfigurationStatus'),chosen=[...box.querySelectorAll('.merit-assessment-selected:checked')].map(input=>meritSetupGroups[Number(input.dataset.group)]).filter(Boolean);
    if(!chosen.length){status.textContent='Select at least one exam or CAT first.';return;}
-   if(chosen.some(group=>new Set(group.maxMarks.filter(Number.isFinite)).size!==1||!group.maxMarks.length)){
+   if(chosen.some(group=>{const valid=group.maxMarks.filter(Number.isFinite);return valid.length!==group.maxMarks.length||new Set(valid).size!==1||!valid.length;})){
     status.textContent='Maximum marks differ by subject for at least one selected assessment. Make each assessment maximum consistent before using this option.';
     status.setAttribute('role','alert');return;
    }

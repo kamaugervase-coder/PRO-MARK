@@ -8,6 +8,7 @@ const dashboardLogic=fs.readFileSync(path.join(__dirname,'../public/js/dashboard
 const assessmentHub=fs.readFileSync(path.join(__dirname,'../public/js/dashboard/12-dashboard.js'),'utf8');
 const approvedDashboard=fs.readFileSync(path.join(__dirname,'../public/js/zelimu-approved-dashboard.js'),'utf8');
 const peopleRoutes=fs.readFileSync(path.join(__dirname,'../backend/routes/people.js'),'utf8');
+const assessmentRoutes=fs.readFileSync(path.join(__dirname,'../backend/routes/assessments.js'),'utf8');
 const financeRoutes=fs.readFileSync(path.join(__dirname,'../backend/routes/finance.js'),'utf8');
 const portalStyles=fs.readFileSync(path.join(__dirname,'../public/css/zelimu-approved-dashboard.css'),'utf8');
 
@@ -71,7 +72,19 @@ test('exam setup reloads saved assessments and supports maximum-mark proportions
   assert.match(assessmentHub,/openPane\(target\);window\.zelimuRefreshAssessmentSetup\?\.\(\)/);
   assert.match(dashboardLogic,/classLabel=\[x\.class_name,x\.stream\]\.filter\(Boolean\)\.join\(' '\)/);
   assert.match(dashboardLogic,/Use maximum-mark proportions/);
-  assert.match(dashboardLogic,/50 \+ 100 \+ 50.*25% \+ 50% \+ 25%/);
+  assert.match(dashboardLogic,/Opener \/50 and End Term \/100 gives 33\.33% and 66\.67%/);
+});
+
+test('merit setup shows max marks and per-exam contributions and removes unused assessments',()=>{
+  assert.match(dashboard,/class="assessment-max"[^>]*value="50"/);
+  assert.match(dashboardLogic,/Calculation method<select id="meritCalculationMode"/);
+  assert.match(dashboardLogic,/Custom weight \/ actual contribution \(%\)/);
+  assert.match(dashboardLogic,/\$\{weight\.toFixed\(2\)\}% of average/);
+  assert.match(dashboardLogic,/Selected contribution total:/);
+  assert.match(dashboardLogic,/remove-configured-assessment/);
+  assert.match(assessmentRoutes,/Cannot remove this assessment because/);
+  assert.match(assessmentRoutes,/SAVEPOINT merit_profile_cleanup/);
+  assert.match(assessmentRoutes,/selected_assessment_ids=COALESCE/);
 });
 
 test('class teacher assignments show their class and can be reassigned',()=>{

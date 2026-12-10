@@ -676,6 +676,30 @@ router.delete('/:schoolId/:yearId/:termId/:assessmentId',schoolBoundary,roles('S
       await c.query('ROLLBACK');
       return res.status(409).json({error:`Cannot remove this assessment because ${marked.count} mark(s) are already recorded. Close it instead so existing results are preserved.`});
     }
+    await c.query('SAVEPOINT merit_profile_cleanup');
+    try{
+      await c.query(`
+        UPDATE merit_flex_profiles
+        SET selected_assessment_ids=COALESCE((
+              SELECT jsonb_agg(selected.id)
+              FROM jsonb_array_elements_text(merit_flex_profiles.selected_assessment_ids) AS selected(id)
+              WHERE selected.id <> ALL($1::text[])
+            ),'[]'::jsonb),
+            custom_weights=COALESCE((
+              SELECT jsonb_object_agg(weight.key,weight.value)
+              FROM jsonb_each(merit_flex_profiles.custom_weights) AS weight(key,value)
+              WHERE weight.key <> ALL($1::text[])
+            ),'{}'::jsonb),
+            updated_at=now()
+        WHERE school_id=$2 AND academic_year_id=$3 AND term_id=$4
+      `,[targetIds.map(String),sid,yearId,termId]);
+      await c.query('RELEASE SAVEPOINT merit_profile_cleanup');
+    }catch(error){
+      await c.query('ROLLBACK TO SAVEPOINT merit_profile_cleanup');
+      await c.query('RELEASE SAVEPOINT merit_profile_cleanup');
+      if(error.code!=='42P01'&&error.code!=='42703')throw error;
+      console.warn('Merit profile references were not cleaned while removing an assessment; apply merit migrations 030 and 031.');
+    }
     await c.query('DELETE FROM assessment_configurations WHERE school_id=$1 AND assessment_id=ANY($2::uuid[])',[sid,targetIds]);
     const q=await c.query('DELETE FROM assessments WHERE id=ANY($1::uuid[]) AND school_id=$2 AND academic_year_id=$3 AND term_id=$4 RETURNING id,name',[targetIds,sid,yearId,termId]);
     await c.query('COMMIT');

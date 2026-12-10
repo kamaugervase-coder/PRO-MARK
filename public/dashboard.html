@@ -27,7 +27,7 @@
 <link rel="stylesheet" href="/css/assessment-hub.css?v=1">
 <link rel="stylesheet" id="portal-data-view-improvements" href="/css/dashboard/11-portal-data-view-improvements.css?v=20853468">
 <link rel="stylesheet" href="/css/zelimu-approved-dashboard.css?v=live-school-data-20261108">
-<link rel="stylesheet" href="/css/zelimu-dashboard-modern.css?v=20261210-teacher-role1">
+<link rel="stylesheet" href="/css/zelimu-dashboard-modern.css?v=20261210-merit-contribution1">
 <script defer src="/js/zelimu-gold-theme.js?v=5"></script>
 <script src="/js/zelimu-instant-period.js?v=20261208-period2"></script>
 <script src="/js/dashboard/01-dashboard.js?v=7575550f"></script>
@@ -273,13 +273,13 @@
 <div class="card-subsection assessment-main-panel"><div class="section-title"><h3>Examinations and CATs</h3><span class="pill">Configure for this class and term</span></div>
 <p class="muted small">Add each exam or CAT once for the class. ZELIMU creates one combined assessment entry across the selected subjects while keeping each subject's marks separate. CATs remain available for their own merit lists; whether they count toward the term average is controlled below.</p>
 <div class="table-wrap"><table><thead><tr><th>Kind</th><th>Exam / CAT name</th><th>Maximum mark</th><th>Enable marks now</th><th>Action</th></tr></thead><tbody id="assessmentDefinitionRows">
-<tr class="assessment-definition"><td><select class="assessment-kind"><option value="MAIN">Main exam</option><option value="CAT">CAT</option></select></td><td><input class="assessment-name" value="Opener" maxlength="60" required></td><td><input class="assessment-max" type="number" min="0.01" step="0.01" value="100" required></td><td><input class="assessment-enabled" type="checkbox" checked aria-label="Enable marks for Opener now"></td><td><button class="btn danger mini remove-assessment-definition" type="button">Remove</button></td></tr>
+<tr class="assessment-definition"><td><select class="assessment-kind"><option value="MAIN">Main exam</option><option value="CAT">CAT</option></select></td><td><input class="assessment-name" value="Opener" maxlength="60" required></td><td><input class="assessment-max" type="number" min="0.01" step="0.01" value="50" required></td><td><input class="assessment-enabled" type="checkbox" checked aria-label="Enable marks for Opener now"></td><td><button class="btn danger mini remove-assessment-definition" type="button">Remove</button></td></tr>
 <tr class="assessment-definition"><td><select class="assessment-kind"><option value="MAIN">Main exam</option><option value="CAT">CAT</option></select></td><td><input class="assessment-name" value="End Term" maxlength="60" required></td><td><input class="assessment-max" type="number" min="0.01" step="0.01" value="100" required></td><td><input class="assessment-enabled" type="checkbox" checked aria-label="Enable marks for End Term now"></td><td><button class="btn danger mini remove-assessment-definition" type="button">Remove</button></td></tr>
 </tbody></table></div>
 <div class="actions"><button class="btn secondary" id="addAssessmentDefinition" type="button">+ Add exam or CAT</button><button class="btn primary" id="createClassAssessments" type="button">Create selected exams for ALL subjects in selected classes</button></div>
 <div id="assessmentBulkMsg" class="notice">No changes made yet.</div>
 <div class="notice"><b>Important:</b> each selected exam appears once in this setup and applies across the selected subjects. Results still retain individual subject marks.</div>
-<h3>Configured assessments for this class / term</h3><div id="assessmentList"></div>
+<h3>Configured assessments for this class / term</h3><p class="muted small">Use Remove to delete an assessment that has no saved marks. Assessments with marks cannot be deleted; disable them to preserve the existing results.</p><div id="assessmentList"></div>
 <div class="card-subsection assessment-merit-settings" id="meritConfigurationPanel">
 <div class="section-title"><h3>Overall Term Merit Settings</h3><span class="pill">Configure once per class and term</span></div>
 <p class="muted small">Choose which exams and CATs count toward the class's overall term merit, and set their calculation method or custom weights. The same saved calculation is used for the term average on official report cards; CATs not included here still appear as report-card columns.</p>
@@ -390,7 +390,7 @@
 </section>
 </main>
 <script src="/js/results-centre.js?v=4"></script>
-<script src="/js/dashboard/02-dashboard.js?v=20261210-exam-role1"></script><footer class="pm-site-footer"><strong>ZELIMU CBC</strong><span>Secure School Management Platform</span><span id="siteContactEmail">School contact email</span></footer>
+<script src="/js/dashboard/02-dashboard.js?v=20261210-merit-contribution1"></script><footer class="pm-site-footer"><strong>ZELIMU CBC</strong><span>Secure School Management Platform</span><span id="siteContactEmail">School contact email</span></footer>
 <script src="/js/dashboard/03-dashboard.js?v=1279c5c1"></script>
 
 <script src="/js/dashboard/04-dashboard.js?v=3d260763"></script>
