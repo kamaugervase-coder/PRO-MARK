@@ -49,6 +49,12 @@ test('mark entry and focused modules provide clear back navigation',()=>{
   assert.match(dashboardLogic,/close\.textContent='← Back to dashboard'/);
 });
 
+test('teacher login shows the role-filtered module dashboard without opening Mark Entry',()=>{
+  assert.doesNotMatch(dashboardLogic,/if\(isTeacher && !isAdmin\) openPM24\(8\)/);
+  assert.match(dashboardLogic,/if\(t==='teacherMarking'\) allowed=isTeacher;/);
+  assert.match(dashboardLogic,/b\.classList\.toggle\('role-hidden',!allowed\)/);
+});
+
 test('dashboard loads the instant academic period and opens modules as full-screen workspaces',()=>{
   const modernStyles=fs.readFileSync(path.join(__dirname,'../public/css/zelimu-dashboard-modern.css'),'utf8');
   assert.match(dashboard,/\/js\/zelimu-instant-period\.js\?v=20261208-period2/);
