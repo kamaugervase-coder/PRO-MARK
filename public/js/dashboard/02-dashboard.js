@@ -658,7 +658,32 @@ async function saveTeacherSubjectAssignment(body){
   return api(url,{method:'POST',body:{...body,replace_existing:true}});
  }
 }
-function renderTeacherAssignmentManager(){const tid=$('tamTeacher')?.value;if(!tid)return;const rows=(state.assignments||[]).filter(x=>String(x.teacher_id)===String(tid));$('tamSummary').textContent=`${rows.length} subject/class assignment${rows.length===1?'':'s'} found for the selected teacher. Reassigning an occupied subject requires confirmation and preserves the previous assignment as inactive history.`;$('tamAssignments').innerHTML=rows.map(x=>`<div class="item assignment-card"><span><b>${esc(x.subject_name||'Subject')}</b><br><span class="muted small">${esc(x.class_name||'Class')} ${esc(x.stream||'')} · ${esc(x.year_label||'')} · ${esc(x.term_name||'All terms')}</span></span><span class="pill">${esc(x.teacher_first_name||'')} ${esc(x.teacher_last_name||'')} · ${x.is_active===false?'INACTIVE':'ACTIVE'}</span></div>`).join('')||'<div class="notice">No subject assignments yet.</div>';}
+document.addEventListener('change',async event=>{
+ const select=event.target.closest('[data-tam-swap]'),id=select?.dataset.tamSwap,teacherId=select?.value;
+ if(!id||!teacherId)return;
+ if(!confirm('Move this subject to the selected teacher? The previous assignment will remain as inactive history.')){select.value='';return;}
+ const body={teacher_id:teacherId};
+ try{
+  try{await api(`/api/people/${sid}/assignments/${id}`,{method:'PATCH',body});}
+  catch(error){
+   if(!/\[HTTP 409\]/.test(error.message)||!confirm(`${error.message.split(' [HTTP ')[0]}\n\nReassign this subject to the selected teacher? Other active assignment(s) will be retained as inactive history.`))throw error;
+   await api(`/api/people/${sid}/assignments/${id}`,{method:'PATCH',body:{...body,replace_existing:true}});
+  }
+  const selected=$('tamTeacher')?.value;await load();if($('tamTeacher'))$('tamTeacher').value=selected;renderTeacherAssignmentManager();alert('Subject moved.');
+ }catch(error){alert(error.message);}
+});
+document.addEventListener('click',async event=>{
+ const button=event.target.closest('[data-tam-remove]'),id=button?.dataset.tamRemove;
+ if(!id||!confirm('Remove this subject assignment? The assignment will be retained as inactive history.'))return;
+ try{const selected=$('tamTeacher')?.value;await api(`/api/people/${sid}/assignments/${id}`,{method:'DELETE'});await load();if($('tamTeacher'))$('tamTeacher').value=selected;renderTeacherAssignmentManager();alert('Subject removed.');}
+ catch(error){alert(error.message);}
+});
+function renderTeacherAssignmentManager(){
+ const teacherId=$('tamTeacher')?.value;if(!teacherId)return;
+ const rows=(state.assignments||[]).filter(x=>String(x.teacher_id)===String(teacherId)&&x.is_active!==false);
+ $('tamSummary').textContent=`${rows.length} active subject/class assignment${rows.length===1?'':'s'} found for the selected teacher. Moving or removing an assignment preserves its history.`;
+ $('tamAssignments').innerHTML=rows.map(x=>`<div class="item assignment-card"><span><b>${esc(x.subject_name||'Subject')}</b><br><span class="muted small">${esc(x.class_name||'Class')} ${esc(x.stream||'')} · ${esc(x.year_label||'')} · ${esc(x.term_name||'All terms')}</span></span><span class="pill">${esc(x.teacher_first_name||'')} ${esc(x.teacher_last_name||'')}</span><span class="sfw-row-actions" style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px"><select data-tam-swap="${x.id}" aria-label="Move to another teacher"><option value="">Move to teacher…</option>${(state.teachers||[]).filter(t=>String(t.id)!==String(teacherId)).map(t=>`<option value="${t.id}">${esc(t.first_name||'')} ${esc(t.last_name||'')}</option>`).join('')}</select><button type="button" class="btn" data-tam-remove="${x.id}">Remove</button></span></div>`).join('')||'<div class="notice">No active subject assignments yet.</div>';
+}
 function wireTeacherAssignmentManager(){safeOn('tamTeacher','change',renderTeacherAssignmentManager);safeOn('tamYear','change',async()=>{await terms($('tamYear').value,$('tamTerm'),true,'All terms (recommended)');});safeOn('aYear','change',async()=>{await terms($('aYear').value,$('aTerm'),true,'All terms (recommended)');});safeOn('ctYear','change',async()=>{await terms($('ctYear').value,$('ctTerm'),true,'All terms (recommended)');});safeOn('tamAssignSubject','click',async()=>{try{const b={teacher_id:$('tamTeacher').value,subject_id:$('tamSubject').value,class_id:$('tamClass').value,academic_year_id:$('tamYear').value,term_id:$('tamTerm').value};if(!b.teacher_id||!b.subject_id||!b.class_id||!b.academic_year_id)return alert('Select teacher, year, class and subject first.');await saveTeacherSubjectAssignment(b);await load();$('tamTeacher').value=b.teacher_id;renderTeacherAssignmentManager();alert('Subject and class assignment saved.');}catch(e){alert(e.message);}});safeOn('tamAssignClassTeacher','click',async()=>{try{const b={teacher_id:$('tamTeacher').value,class_id:$('tamClass').value,academic_year_id:$('tamYear').value,term_id:$('tamTerm').value};if(!b.teacher_id||!b.class_id||!b.academic_year_id)return alert('Select teacher, year and class first.');await api(`/api/people/${sid}/class-teachers`,{method:'POST',body:b});await load();$('tamTeacher').value=b.teacher_id;renderTeacherAssignmentManager();alert('Class Teacher assignment saved.');}catch(e){alert(e.message);}});}
 function wireAssignmentForms(){safeOn('assignForm','submit',async e=>{e.preventDefault();try{await saveTeacherSubjectAssignment(Object.fromEntries(new FormData(e.target)));e.target.reset();await load();alert('Subject teacher assignment saved.');}catch(x){alert(x.message);}});safeOn('classTeacherForm','submit',async e=>{e.preventDefault();try{await api(`/api/people/${sid}/class-teachers`,{method:'POST',body:Object.fromEntries(new FormData(e.target))});e.target.reset();await load();alert('Class teacher assignment saved.');}catch(x){alert(x.message);}});safeOn('teacherAccountForm','submit',async e=>{e.preventDefault();try{await api(`/api/people/${sid}/teacher-accounts`,{method:'POST',body:Object.fromEntries(new FormData(e.target))});alert('Teacher login created successfully.');}catch(x){alert(x.message);}});safeOn('assignmentClassFilter','change',renderAssignments);safeOn('assignmentTeacherFilter','change',renderAssignments);safeOn('assignmentSubjectFilter','change',renderAssignments);safeOn('assignmentSearch','input',renderAssignments);safeOn('leadershipForm','submit',async e=>{e.preventDefault();try{await api(`/api/people/${sid}/leadership`,{method:'POST',body:Object.fromEntries(new FormData(e.target))});e.target.reset();await load();alert('Leadership role assigned.');}catch(x){alert(x.message);}});}
 async function loadAssessmentClassSubjects(){
