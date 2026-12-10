@@ -840,7 +840,61 @@ router.patch('/:schoolId/classes/:classId/status',schoolBoundary,roles('SCHOOL_A
 router.get('/:schoolId/subjects',schoolBoundary,async(req,res)=>{try{res.json((await db.query(`SELECT * FROM subjects WHERE school_id=$1 AND is_active ORDER BY name`,[req.params.schoolId])).rows)}catch(e){res.status(500).json({error:'Unable to load subjects'});}});
 router.post('/:schoolId/subjects',schoolBoundary,roles('SCHOOL_ADMIN','ADMIN'),async(req,res)=>{const b=req.body;try{const code=clean(b.code).toUpperCase(),name=clean(b.name);if(!code||!name)return res.status(400).json({error:'Subject code and name are required'});const q=await db.query(`INSERT INTO subjects(school_id,code,name,subject_type) VALUES($1,$2,$3,$4) RETURNING *`,[req.params.schoolId,code,name,clean(b.subject_type)||'LEARNING_AREA']);res.status(201).json(q.rows[0]);}catch(e){res.status(400).json({error:e.code==='23505'?'That subject code already exists.':e.message});}});
 router.get('/:schoolId/assignments',schoolBoundary,async(req,res)=>{try{const sid=req.params.schoolId;let teacherId=null;if(['TEACHER','CLASS_TEACHER'].includes(req.user.role)){const teacher=(await db.query(`SELECT id FROM teachers WHERE school_id=$1 AND user_id=$2 AND COALESCE(is_active,true)=true LIMIT 1`,[sid,req.user.user_id])).rows[0];if(!teacher)return res.status(403).json({error:'No active teacher profile is linked to this account.'});teacherId=teacher.id;}res.json((await db.query(`SELECT a.*,t.staff_no,t.first_name teacher_first_name,t.last_name teacher_last_name,s.code subject_code,s.name subject_name,c.name class_name,c.stream,lv.name level_name,ay.year_label,tm.name term_name FROM teacher_subject_assignments a JOIN teachers t ON t.id=a.teacher_id JOIN subjects s ON s.id=a.subject_id JOIN classes c ON c.id=a.class_id JOIN school_levels lv ON lv.id=c.school_level_id JOIN academic_years ay ON ay.id=a.academic_year_id LEFT JOIN terms tm ON tm.id=a.term_id WHERE a.school_id=$1 AND ($2::uuid IS NULL OR a.teacher_id=$2) ORDER BY ay.year_label DESC,c.name,s.name,t.last_name`,[sid,teacherId])).rows)}catch(e){res.status(e.status||500).json({error:'Unable to load assignments'});}});
-router.post('/:schoolId/assignments',schoolBoundary,roles('SCHOOL_ADMIN','ADMIN'),async(req,res)=>{const b=req.body||{},sid=req.params.schoolId;try{if(!b.teacher_id||!b.subject_id||!b.class_id||!b.academic_year_id)return res.status(400).json({error:'Teacher, subject, class and academic year are required.'});await assertBelongs('teachers',b.teacher_id,sid);await assertBelongs('subjects',b.subject_id,sid);await assertBelongs('classes',b.class_id,sid);await assertBelongs('academic_years',b.academic_year_id,sid);if(b.term_id)await assertBelongs('terms',b.term_id,sid);const existing=(await db.query(`SELECT id FROM teacher_subject_assignments WHERE school_id=$1 AND teacher_id=$2 AND subject_id=$3 AND class_id=$4 AND academic_year_id=$5 AND term_id IS NOT DISTINCT FROM $6::uuid LIMIT 1`,[sid,b.teacher_id,b.subject_id,b.class_id,b.academic_year_id,b.term_id||null])).rows[0];let q;if(existing){q=await db.query(`UPDATE teacher_subject_assignments SET is_active=true WHERE id=$1 RETURNING *`,[existing.id]);}else{q=await db.query(`INSERT INTO teacher_subject_assignments(school_id,teacher_id,subject_id,class_id,academic_year_id,term_id,is_class_teacher,is_active) VALUES($1,$2,$3,$4,$5,$6,false,true) RETURNING *`,[sid,b.teacher_id,b.subject_id,b.class_id,b.academic_year_id,b.term_id||null]);}res.status(201).json(q.rows[0]);}catch(e){res.status(e.status||400).json({error:e.message});}});
+router.post('/:schoolId/assignments',schoolBoundary,roles('SCHOOL_ADMIN','ADMIN'),async(req,res)=>{
+ const b=req.body||{},sid=req.params.schoolId,c=await db.pool.connect();
+ try{
+  if(!b.teacher_id||!b.subject_id||!b.class_id||!b.academic_year_id)
+   return res.status(400).json({error:'Teacher, subject, class and academic year are required.'});
+  await assertBelongs('teachers',b.teacher_id,sid);await assertBelongs('subjects',b.subject_id,sid);
+  await assertBelongs('classes',b.class_id,sid);await assertBelongs('academic_years',b.academic_year_id,sid);
+  if(b.term_id)await assertBelongs('terms',b.term_id,sid);
+  await c.query('BEGIN');
+  const scope=[sid,b.class_id,b.subject_id,b.academic_year_id].join('|');
+  await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[scope]);
+  const active=(await c.query(`
+   SELECT id,teacher_id,term_id FROM teacher_subject_assignments
+   WHERE school_id=$1 AND class_id=$2 AND subject_id=$3 AND academic_year_id=$4
+   AND COALESCE(is_active,true)=true
+   ORDER BY created_at DESC,id DESC FOR UPDATE
+  `,[sid,b.class_id,b.subject_id,b.academic_year_id])).rows;
+  const conflicting=active.filter(row=>String(row.teacher_id)!==String(b.teacher_id));
+  if(conflicting.length&&!b.replace_existing){
+   await c.query('ROLLBACK');
+   const names=(await db.query(`SELECT id,first_name,last_name FROM teachers WHERE id=ANY($1::uuid[]) AND school_id=$2`,[conflicting.map(row=>row.teacher_id),sid])).rows;
+   return res.status(409).json({
+    error:`This subject already has an active teacher for the selected class and academic year: ${names.map(x=>`${x.first_name||''} ${x.last_name||''}`.trim()).join(', ')}. Confirm reassignment to deactivate the previous assignment(s).`,
+    conflicting_assignments:conflicting.map(row=>row.id)
+   });
+  }
+  if(conflicting.length){
+   await c.query(`UPDATE teacher_subject_assignments SET is_active=false
+    WHERE id=ANY($1::uuid[]) AND school_id=$2`,[conflicting.map(row=>row.id),sid]);
+  }
+  const duplicates=active.filter(row=>String(row.teacher_id)===String(b.teacher_id)&&String(row.term_id||'')===String(b.term_id||''));
+  const existingId=duplicates[0]?.id;
+  if(duplicates.length>1){
+   await c.query(`UPDATE teacher_subject_assignments SET is_active=false
+    WHERE id=ANY($1::uuid[]) AND school_id=$2`,[duplicates.slice(1).map(row=>row.id),sid]);
+  }
+  let q;
+  if(existingId){
+   q=await c.query(`UPDATE teacher_subject_assignments SET is_active=true WHERE id=$1 AND school_id=$2 RETURNING *`,[existingId,sid]);
+  }else{
+   const inactive=(await c.query(`SELECT id FROM teacher_subject_assignments
+    WHERE school_id=$1 AND teacher_id=$2 AND subject_id=$3 AND class_id=$4 AND academic_year_id=$5
+      AND term_id IS NOT DISTINCT FROM $6::uuid ORDER BY created_at DESC,id DESC LIMIT 1`,
+   [sid,b.teacher_id,b.subject_id,b.class_id,b.academic_year_id,b.term_id||null])).rows[0];
+   q=inactive
+    ?await c.query(`UPDATE teacher_subject_assignments SET is_active=true WHERE id=$1 AND school_id=$2 RETURNING *`,[inactive.id,sid])
+    :await c.query(`INSERT INTO teacher_subject_assignments(school_id,teacher_id,subject_id,class_id,academic_year_id,term_id,is_class_teacher,is_active)
+      VALUES($1,$2,$3,$4,$5,$6,false,true) RETURNING *`,
+      [sid,b.teacher_id,b.subject_id,b.class_id,b.academic_year_id,b.term_id||null]);
+  }
+  await c.query('COMMIT');
+  res.status(201).json({...q.rows[0],reassigned:conflicting.length>0,corrected_duplicates:Math.max(0,duplicates.length-1)});
+ }catch(e){try{await c.query('ROLLBACK')}catch{}res.status(e.status||400).json({error:e.message});}
+ finally{c.release();}
+});
 router.get('/:schoolId/class-teachers',schoolBoundary,async(req,res)=>{try{const sid=req.params.schoolId;let teacherId=null;if(req.user.role==='CLASS_TEACHER'){const teacher=(await db.query(`SELECT id FROM teachers WHERE school_id=$1 AND user_id=$2 AND COALESCE(is_active,true)=true LIMIT 1`,[sid,req.user.user_id])).rows[0];if(!teacher)return res.status(403).json({error:'No active teacher profile is linked to this account.'});teacherId=teacher.id;}res.json((await db.query(`SELECT * FROM (SELECT DISTINCT ON (a.class_id,a.academic_year_id) a.*,t.staff_no,t.first_name teacher_first_name,t.last_name teacher_last_name,c.name class_name,c.stream,lv.name level_name,ay.year_label,tm.name term_name FROM class_teacher_assignments a JOIN teachers t ON t.id=a.teacher_id JOIN classes c ON c.id=a.class_id JOIN school_levels lv ON lv.id=c.school_level_id JOIN academic_years ay ON ay.id=a.academic_year_id LEFT JOIN terms tm ON tm.id=a.term_id WHERE a.school_id=$1 AND ($2::uuid IS NULL OR a.teacher_id=$2) ORDER BY a.class_id,a.academic_year_id,a.created_at DESC,a.id DESC) z ORDER BY year_label DESC,class_name,teacher_last_name`,[sid,teacherId])).rows)}catch(e){res.status(e.status||500).json({error:'Unable to load class teachers'});}});
 router.post('/:schoolId/class-teachers',schoolBoundary,roles('SCHOOL_ADMIN','ADMIN'),async(req,res)=>{const b=req.body||{},sid=req.params.schoolId,c=await db.pool.connect();try{if(!b.teacher_id||!b.class_id||!b.academic_year_id)return res.status(400).json({error:'Teacher, class and academic year are required.'});await assertBelongs('teachers',b.teacher_id,sid);await assertBelongs('classes',b.class_id,sid);await assertBelongs('academic_years',b.academic_year_id,sid);if(b.term_id)await assertBelongs('terms',b.term_id,sid);await c.query('BEGIN');const t=(await c.query(`SELECT id,user_id,is_active FROM teachers WHERE id=$1 AND school_id=$2`,[b.teacher_id,sid])).rows[0];if(!t?.is_active)throw Object.assign(new Error('The selected teacher is inactive.'),{status:400});if(!t.user_id)throw Object.assign(new Error('The selected teacher must have a linked ZELIMU CBC login before becoming a Class Teacher.'),{status:400});
 // A Class Teacher is one school role, not a second parallel role. Existing subject assignments remain intact.

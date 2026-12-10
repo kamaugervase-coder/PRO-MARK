@@ -44,7 +44,13 @@ async function enforceMeritClassAccess(req,sid,classId,yearId){
 }
 function drawTextWatermark(doc,name,motto,cx,cy,width,opacity=.035){const title=String(name||'').trim();if(!title)return false;try{doc.save().opacity(opacity).fillColor('#334155').font('Helvetica-Bold').fontSize(34).text(title,cx-width/2,cy-20,{width,align:'center',lineBreak:false,ellipsis:true});if(motto)doc.font('Helvetica').fontSize(13).text(String(motto),cx-width/2,cy+22,{width,align:'center',lineBreak:false,ellipsis:true});doc.restore();return true;}catch{try{doc.restore();}catch{}return false;}}
 function fmt(v){const n=Number(v);return Number.isFinite(n)?(Math.abs(n-Math.round(n))<0.00001?String(Math.round(n)):n.toFixed(2).replace(/0+$/,'').replace(/\.$/,'')):'—';}
-function calc(values){const usable=values.filter(x=>Number.isFinite(x.percent));return usable.length?usable.reduce((s,x)=>s+x.percent,0)/usable.length:null;}
+function calc(values){
+ const usable=values.filter(x=>Number.isFinite(x.mark)&&Number.isFinite(x.max_mark)&&x.max_mark>0);
+ if(!usable.length)return null;
+ const totalMarks=usable.reduce((sum,x)=>sum+x.mark,0);
+ const totalPossible=usable.reduce((sum,x)=>sum+x.max_mark,0);
+ return totalPossible>0?totalMarks/totalPossible*100:null;
+}
 async function compute(sid,yearId,termId,classId=null,assessmentId=null,subjectId=null){
  const cacheKey=meritCacheKey(sid,yearId,termId,classId,assessmentId,subjectId);
  const cached=getMeritCache(cacheKey);
@@ -77,7 +83,7 @@ WHERE m.school_id=$1 AND m.academic_year_id=$2 AND m.term_id=$3
  AND ($8::uuid IS NULL OR m.subject_id=$8)
  AND (($7::uuid IS NOT NULL AND a.id=$7) OR ($7::uuid IS NULL AND a.include_in_final=true AND a.assessment_type IN ('OPENER','MID_TERM','END_TERM')))
  ORDER BY l.last_name,l.first_name,s.name,a.assessment_order`,[sid,yearId,termId,classId,assessmentType,meritLevelId,assessmentId,subjectId])).rows;
- const byLearner=new Map();const seenAssessments=new Set();for(const r of marks){const at=String(r.assessment_type||'').toUpperCase();const aid=String(r.assessment_id||'');const keySeen=`${r.learner_id}|${r.subject_id}|${aid}`;if((!assessmentId&&!['OPENER','MID_TERM','END_TERM'].includes(at))||(!assessmentId&&r.include_in_term_average===false)||!aid||seenAssessments.has(keySeen)||(assessmentId&&r.include_in_merit===false)||r.mark===null)continue;seenAssessments.add(keySeen);const key=r.learner_id;if(!byLearner.has(key))byLearner.set(key,{learner_id:key,admission_no:r.admission_no,assessment_no:r.assessment_no,first_name:r.first_name,last_name:r.last_name,class_id:r.merit_class_id,class_name:r.merit_class_name,class_stream:r.merit_class_stream,school_level_id:r.merit_school_level_id,subjects:new Map()});const L=byLearner.get(key);if(!L.subjects.has(r.subject_id))L.subjects.set(r.subject_id,{subject_id:r.subject_id,subject_code:r.subject_code,subject_name:r.subject_name,items:[]});L.subjects.get(r.subject_id).items.push({percent:Number(r.mark)/Number(r.max_mark||100)*100,display_percent:Math.round(Number(r.mark)/Number(r.max_mark||100)*100),weight:Number(r.weight||0),grading_system_id:r.grading_system_id,assessment_id:r.assessment_id,assessment_name:r.assessment_name,assessment_type:at,assessment_order:r.assessment_order});}
+ const byLearner=new Map();const seenAssessments=new Set();for(const r of marks){const at=String(r.assessment_type||'').toUpperCase();const aid=String(r.assessment_id||'');const keySeen=`${r.learner_id}|${r.subject_id}|${aid}`;if((!assessmentId&&!['OPENER','MID_TERM','END_TERM'].includes(at))||(!assessmentId&&r.include_in_term_average===false)||!aid||seenAssessments.has(keySeen)||(assessmentId&&r.include_in_merit===false)||r.mark===null)continue;seenAssessments.add(keySeen);const key=r.learner_id;if(!byLearner.has(key))byLearner.set(key,{learner_id:key,admission_no:r.admission_no,assessment_no:r.assessment_no,first_name:r.first_name,last_name:r.last_name,class_id:r.merit_class_id,class_name:r.merit_class_name,class_stream:r.merit_class_stream,school_level_id:r.merit_school_level_id,subjects:new Map()});const L=byLearner.get(key);if(!L.subjects.has(r.subject_id))L.subjects.set(r.subject_id,{subject_id:r.subject_id,subject_code:r.subject_code,subject_name:r.subject_name,items:[]});L.subjects.get(r.subject_id).items.push({mark:Number(r.mark),max_mark:Number(r.max_mark),weight:Number(r.weight||0),grading_system_id:r.grading_system_id,assessment_id:r.assessment_id,assessment_name:r.assessment_name,assessment_type:at,assessment_order:r.assessment_order});}
  const gradingRows=(await db.query(`SELECT gs.id system_id,gs.name system_name,gs.code system_code,gb.label,gb.min_mark,gb.max_mark,gb.points FROM grading_systems gs JOIN grading_bands gb ON gb.grading_system_id=gs.id WHERE gs.school_id=$1`,[sid])).rows;
  const gradeFor=(value,systemId)=>{
    if(value===null)return null;
@@ -209,12 +215,12 @@ if(rows.length){
    const result={rows,subject_rankings:[],diagnostics};
    return setMeritCache(cacheKey,result);
  }
- const subjectMap=new Map();for(const r of rows)for(const s of r.subjects){if(!subjectMap.has(s.subject_id))subjectMap.set(s.subject_id,{subject_id:s.subject_id,subject_code:s.subject_code,subject_name:s.subject_name,values:[]});subjectMap.get(s.subject_id).values.push(s.average);}
+ const subjectMap=new Map();for(const r of rows)for(const s of r.subjects){if(!subjectMap.has(s.subject_id))subjectMap.set(s.subject_id,{subject_id:s.subject_id,subject_code:s.subject_code,subject_name:s.subject_name,values:[],grading_system_ids:[]});subjectMap.get(s.subject_id).values.push(s.average);subjectMap.get(s.subject_id).grading_system_ids.push(s.grading_system_id);}
  const teacherRows=classId?(await db.query(`SELECT DISTINCT ON (tsa.subject_id) tsa.subject_id,th.id teacher_id,th.first_name,th.last_name,th.staff_no FROM teacher_subject_assignments tsa JOIN teachers th ON th.id=tsa.teacher_id AND COALESCE(th.is_active,true)=true WHERE tsa.school_id=$1 AND tsa.class_id=$2 AND tsa.academic_year_id=$3 AND COALESCE(tsa.is_active,true)=true AND NOT (upper(trim(coalesce(th.first_name,''))) IN ('TEACHER','ADMIN') OR upper(trim(coalesce(th.last_name,''))) IN ('TEACHER','ADMIN') OR upper(trim(coalesce(th.staff_no,''))) IN ('TEACHER','ADMIN','MR.TEACHER','MR. TEACHER')) ORDER BY tsa.subject_id,CASE WHEN tsa.term_id=$4 THEN 0 WHEN tsa.term_id IS NULL THEN 1 ELSE 2 END,tsa.created_at DESC,tsa.id DESC`,[sid,classId,yearId,termId])).rows:[];
  const teacherBySubject=new Map(teacherRows.map(x=>[x.subject_id, x]));
  const isPlaceholderTeacher=x=>{const f=String(x?.first_name||'').trim().toUpperCase(),l=String(x?.last_name||'').trim().toUpperCase(),s=String(x?.staff_no||'').trim().toUpperCase();return !f&&!l || f==='TEACHER'||l==='TEACHER'||f==='ADMIN'||l==='ADMIN'||s==='TEACHER'||s==='ADMIN';};
  const teacherLabel=x=>{if(!x||isPlaceholderTeacher(x))return 'Not assigned';const full=[x.first_name,x.last_name].filter(Boolean).join(' ').trim();return full||'Not assigned';};
- const subject_rankings=[...subjectMap.values()].map(s=>{const average=s.values.reduce((a,b)=>a+b,0)/s.values.length;const g=gradeFor(average,overallSystemId||null);return {...s,average,learner_count:s.values.length,grade:g?.label||'',points:g?.points??'',teacher_name:teacherLabel(teacherBySubject.get(s.subject_id))};}).sort((a,b)=>b.average-a.average||a.subject_name.localeCompare(b.subject_name));
+ const subject_rankings=[...subjectMap.values()].map(s=>{const average=s.values.reduce((a,b)=>a+b,0)/s.values.length;const gradingSystemId=s.grading_system_ids.find(Boolean)||overallSystemId||null;const g=gradeFor(average,gradingSystemId);return {...s,average,learner_count:s.values.length,grade:g?.label||'',points:g?.points??'',teacher_name:teacherLabel(teacherBySubject.get(s.subject_id))};}).sort((a,b)=>b.average-a.average||a.subject_name.localeCompare(b.subject_name));
  const result={rows,subject_rankings};
  setMeritCache(cacheKey,result);
  return result;
@@ -226,12 +232,16 @@ router.get('/:schoolId/pdf',schoolBoundary,roles('SCHOOL_ADMIN','ADMIN','HEADTEA
  if(!classId)return res.status(400).json({error:'Select a class before generating the merit PDF.'});
  await enforceMeritClassAccess(req,sid,classId,yearId);
  const r=await compute(sid,yearId,termId,classId,assessmentId,subjectId);
+ const assessmentMeta=assessmentId?(await db.query(`SELECT name,assessment_type FROM assessments WHERE id=$1 AND school_id=$2`,[assessmentId,sid])).rows[0]:null;
  const meta=(await db.query(`SELECT s.name school_name,s.code school_code,si.logo_url,si.motto,si.address,si.contact_phone,si.contact_email,si.primary_color,si.secondary_color,si.watermark_enabled,
    (SELECT file_url FROM school_document_assets da WHERE da.school_id=s.id AND da.asset_type='STAMP' AND da.is_active=true ORDER BY da.effective_from DESC,da.created_at DESC LIMIT 1) stamp_url,
    ay.year_label,t.name term_name,c.name class_name,c.stream
    FROM schools s LEFT JOIN school_identity si ON si.school_id=s.id
    JOIN academic_years ay ON ay.id=$2 JOIN terms t ON t.id=$3
    JOIN classes c ON c.id=$4 WHERE s.id=$1`,[sid,yearId,termId,classId])).rows[0]||{};
+ const assessmentLabel=assessmentMeta?.name||assessmentMeta?.assessment_type||'All Main Exams';
+ const filePart=value=>String(value||'').normalize('NFKD').replace(/[\u0300-\u036f]/g,'').replace(/[^a-zA-Z0-9]+/g,'-').replace(/^-|-$/g,'').toLowerCase();
+ const downloadName=`merit-${filePart(assessmentLabel)||'all-main-exams'}-${filePart(`${meta.class_name||''} ${meta.stream||''}`)||'class'}.pdf`;
  const configuredSubjects=(await db.query(`SELECT DISTINCT ON (s.id) s.id subject_id,s.code subject_code,s.name subject_name
    FROM teacher_subject_assignments tsa JOIN subjects s ON s.id=tsa.subject_id
    WHERE tsa.school_id=$1 AND tsa.class_id=$2 AND tsa.academic_year_id=$3 AND (tsa.term_id=$4 OR tsa.term_id IS NULL)
@@ -289,6 +299,7 @@ router.get('/:schoolId/pdf',schoolBoundary,roles('SCHOOL_ADMIN','ADMIN','HEADTEA
  };
  const usedAssessments=[...new Map(r.rows.flatMap(row=>row.assessments_used||[]).map(a=>[String(a.id||a.type||a.name),a])).values()].sort((a,b)=>Number(a.order||0)-Number(b.order||0));
  const usedAssessmentTypes=[...new Set(usedAssessments.map(a=>{const name=String(a.name||'').trim(),type=String(a.type||'').trim();return name&&type&&name.toUpperCase()!==type.toUpperCase()?`${name} (${type})`:name||type;}).filter(Boolean))];
+ doc.info.Title=`${assessmentLabel} Merit - ${meta.class_name||'Class'}${meta.stream?` ${meta.stream}`:''}`;
  const footer=()=>{
    const fy=pageH-34;
    doc.save().strokeColor('#111111').lineWidth(.8).moveTo(x0,footerBandTop).lineTo(x0+tableW,footerBandTop).stroke().restore();
@@ -365,8 +376,9 @@ router.get('/:schoolId/pdf',schoolBoundary,roles('SCHOOL_ADMIN','ADMIN','HEADTEA
  footer();doc.end();
  const pdf=await pdfDone;
  res.setHeader('Content-Type','application/pdf');
- res.setHeader('Content-Disposition','inline; filename="zelimu-cbc-merit-list.pdf"');
+ res.setHeader('Content-Disposition',`inline; filename="${downloadName}"`);
  res.end(pdf);
  }catch(e){console.error('Merit PDF failed:',e);if(!res.headersSent)res.status(e.status||400).json({error:e.message||'Unable to create merit PDF'});}});
 router.clearMeritCache=clearMeritCache;
+router.calculateMeritPercentage=calc;
 module.exports=router;

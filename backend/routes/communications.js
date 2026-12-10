@@ -16,6 +16,13 @@ function buildPublicationSummary(rows){
   sms_skipped:summary.sms_skipped+Number(row.sms_skipped||0)
  }),{publications:0,learners:0,sms_sent:0,sms_queued:0,sms_sending:0,sms_failed:0,sms_skipped:0});
 }
+async function classTeacherHasAssignment(schoolId,userId,classId,yearId){
+ return (await db.query(`SELECT 1 FROM class_teacher_assignments cta
+  JOIN teachers th ON th.id=cta.teacher_id AND th.school_id=cta.school_id
+  WHERE cta.school_id=$1 AND cta.class_id=$2 AND cta.academic_year_id=$3
+    AND th.user_id=$4 AND COALESCE(th.is_active,true)=true LIMIT 1`,
+ [schoolId,classId,yearId,userId])).rowCount>0;
+}
 router.post('/:schoolId/analytics-export.xlsx',schoolBoundary,roles('SCHOOL_ADMIN','ADMIN','HEADTEACHER','DEPUTY_HEADTEACHER','SENIOR_TEACHER','CLASS_TEACHER','TEACHER'),async(req,res)=>{
  try{
   const {title,headers,rows}=req.body||{};
@@ -194,7 +201,16 @@ async function deliverSms({phone,message,school_id,learner_id}){
   return {status:'QUEUED',provider:provider||'UNCONFIGURED'};
 }
 
-router.get('/:schoolId/parents',schoolBoundary,roles('SCHOOL_ADMIN','ADMIN','HEADTEACHER','DEPUTY_HEADTEACHER','SENIOR_TEACHER','CLASS_TEACHER'),async(req,res)=>{try{const q=await db.query(`SELECT pg.*,count(lg.learner_id)::int learner_count FROM parent_guardians pg LEFT JOIN learner_guardians lg ON lg.parent_guardian_id=pg.id WHERE pg.school_id=$1 AND COALESCE(pg.is_active,true)=true GROUP BY pg.id ORDER BY pg.last_name,pg.first_name`,[req.params.schoolId]);res.json(q.rows)}catch(e){res.status(500).json({error:'Unable to load parents'})}});
+router.get('/:schoolId/parents',schoolBoundary,roles('SCHOOL_ADMIN','ADMIN','HEADTEACHER','DEPUTY_HEADTEACHER','SENIOR_TEACHER','CLASS_TEACHER'),async(req,res)=>{try{
+ const classScope=req.user.role==='CLASS_TEACHER'?`AND EXISTS(
+  SELECT 1 FROM learner_guardians lgs JOIN learner_enrollments le ON le.learner_id=lgs.learner_id AND le.school_id=pg.school_id
+  JOIN class_teacher_assignments cta ON cta.school_id=le.school_id AND cta.class_id=le.class_id AND cta.academic_year_id=le.academic_year_id
+  JOIN teachers th ON th.id=cta.teacher_id AND th.school_id=cta.school_id
+  WHERE lgs.parent_guardian_id=pg.id AND th.user_id=$2 AND COALESCE(th.is_active,true)=true
+ )`:'';
+ const params=req.user.role==='CLASS_TEACHER'?[req.params.schoolId,req.user.user_id]:[req.params.schoolId];
+ const q=await db.query(`SELECT pg.*,count(lg.learner_id)::int learner_count FROM parent_guardians pg LEFT JOIN learner_guardians lg ON lg.parent_guardian_id=pg.id WHERE pg.school_id=$1 AND COALESCE(pg.is_active,true)=true ${classScope} GROUP BY pg.id ORDER BY pg.last_name,pg.first_name`,params);res.json(q.rows)
+ }catch(e){res.status(500).json({error:'Unable to load parents'})}});
 router.post('/:schoolId/parents',schoolBoundary,roles('SCHOOL_ADMIN','ADMIN','CLASS_TEACHER','SENIOR_TEACHER'),async(req,res)=>{try{const b=req.body;if(!String(b.first_name||'').trim()||!String(b.last_name||'').trim()||!String(b.phone||'').trim())return res.status(400).json({error:'Parent name and phone are required'});const q=await db.query(`INSERT INTO parent_guardians(school_id,first_name,last_name,relationship,phone,email,preferred_language,communication_consent,sms_enabled) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`,[req.params.schoolId,String(b.first_name).trim(),String(b.last_name).trim(),b.relationship||null,String(b.phone).trim(),b.email||null,b.preferred_language||null,b.communication_consent!==false,b.sms_enabled!==false]);res.status(201).json(q.rows[0])}catch(e){res.status(400).json({error:e.message})}});
 router.patch('/:schoolId/parents/:parentId',schoolBoundary,roles('SCHOOL_ADMIN','ADMIN','CLASS_TEACHER','SENIOR_TEACHER'),async(req,res)=>{
  const b=req.body||{},sid=req.params.schoolId,id=req.params.parentId;
@@ -225,7 +241,38 @@ router.delete('/:schoolId/parents/:parentId',schoolBoundary,roles('SCHOOL_ADMIN'
  }catch(e){try{await c.query('ROLLBACK')}catch{}res.status(e.status||400).json({error:e.message});}
  finally{c.release();}
 });
-router.post('/:schoolId/publish-class-results',schoolBoundary,roles('SCHOOL_ADMIN','ADMIN'),async(req,res)=>{try{const sid=req.params.schoolId,b=req.body||{};if(!b.academic_year_id||!b.term_id||!b.class_id)return res.status(400).json({error:'Academic year, term and class are required'});const learners=(await db.query(`SELECT l.id,l.first_name,l.middle_name,l.last_name FROM learner_enrollments e JOIN learners l ON l.id=e.learner_id WHERE e.school_id=$1 AND e.academic_year_id=$2 AND e.class_id=$3 AND COALESCE(e.status,'ACTIVE')='ACTIVE' AND COALESCE(l.is_active,true)=true ORDER BY l.last_name,l.first_name`,[sid,b.academic_year_id,b.class_id])).rows;let sent=0,queued=0,skipped=0,failed=0;const details=[];for(const l of learners){const learnerName=[l.first_name,l.middle_name,l.last_name].filter(Boolean).join(' ');let report=null;try{report=await buildTermReport(sid,l.id,b.academic_year_id,b.term_id);}catch(e){details.push({learner_id:l.id,learner:learnerName,status:'SKIPPED',reason:`Report error: ${e.message}`});skipped++;continue;}if(!report){details.push({learner_id:l.id,learner:learnerName,status:'SKIPPED',reason:'No report data was generated for this learner and term.'});skipped++;continue;}const guardianRows=(await db.query(`SELECT pg.id,pg.first_name,pg.last_name,pg.phone,COALESCE(pg.is_active,false) is_active,COALESCE(pg.sms_enabled,false) sms_enabled,COALESCE(pg.communication_consent,false) communication_consent FROM parent_guardians pg JOIN learner_guardians lg ON lg.parent_guardian_id=pg.id WHERE pg.school_id=$1 AND lg.learner_id=$2`,[sid,l.id])).rows;const eligible=guardianRows.filter(g=>g.is_active&&g.sms_enabled&&g.communication_consent&&String(g.phone||'').trim());if(!guardianRows.length){details.push({learner_id:l.id,learner:learnerName,status:'SKIPPED',reason:'No parent/guardian is linked to this learner.'});skipped++;continue;}if(!eligible.length){for(const g of guardianRows){const reasons=[];if(!g.is_active)reasons.push('parent inactive');if(!g.sms_enabled)reasons.push('SMS disabled');if(!g.communication_consent)reasons.push('communication consent not enabled');if(!String(g.phone||'').trim())reasons.push('no phone number');details.push({learner_id:l.id,learner:learnerName,parent_guardian_id:g.id,parent:`${g.first_name||''} ${g.last_name||''}`.trim(),phone:g.phone||'',status:'SKIPPED',reason:reasons.join('; ')||'Parent is not eligible for SMS.'});}skipped++;continue;}const body=String(b.message_template||`${report.school_name}: ${report.learner_name} ${report.term_name||'term'} results are published. Average ${report.overall_average==null?'—':Number(report.overall_average).toFixed(2)}, grade ${report.overall_grade||'—'}. Log in to ZELIMU CBC to view the full report.`).replaceAll('{learner}',report.learner_name).replaceAll('{average}',report.overall_average==null?'—':Number(report.overall_average).toFixed(2)).replaceAll('{grade}',report.overall_grade||'—');for(const g of eligible){const dup=await db.query(`SELECT id FROM communication_messages WHERE school_id=$1 AND learner_id=$2 AND parent_guardian_id=$3 AND academic_year_id=$4 AND term_id=$5 AND message_type='PUBLISHED_RESULTS' LIMIT 1`,[sid,l.id,g.id,b.academic_year_id,b.term_id]);if(dup.rows[0]){details.push({learner_id:l.id,learner:learnerName,parent_guardian_id:g.id,parent:`${g.first_name||''} ${g.last_name||''}`.trim(),phone:g.phone,status:'SKIPPED',reason:'Result notification was already published to this parent for this learner, academic year and term.'});skipped++;continue;}let status='QUEUED',provider=process.env.SMS_PROVIDER||'UNCONFIGURED',reason=null;try{const d=await deliverSms({phone:g.phone,message:body,school_id:sid,learner_id:l.id});status=d.status;provider=d.provider||provider;}catch(e){reason=e.message;status='FAILED';failed++;}if(status==='SENT')sent++;if(status==='QUEUED')queued++;details.push({learner_id:l.id,learner:learnerName,parent_guardian_id:g.id,parent:`${g.first_name||''} ${g.last_name||''}`.trim(),phone:g.phone,status,reason:reason||null});await db.query(`INSERT INTO communication_messages(school_id,learner_id,parent_guardian_id,channel,message_type,body,status,provider,failure_reason,created_by,sent_at,academic_year_id,term_id) VALUES($1,$2,$3,'SMS','PUBLISHED_RESULTS',$4,$5,$6,$7,$8,CASE WHEN $5='SENT' THEN now() ELSE NULL END,$9,$10)`,[sid,l.id,g.id,body,status,provider,reason,req.user.user_id,b.academic_year_id,b.term_id]);}}res.status(201).json({learners:learners.length,sent,queued,skipped,failed,details,message:'Class result publication completed; duplicate result notifications are skipped.'});}catch(e){res.status(400).json({error:e.message})}});
+router.post('/:schoolId/publish-class-results',schoolBoundary,roles('SCHOOL_ADMIN','ADMIN','CLASS_TEACHER'),async(req,res)=>{try{
+ const sid=req.params.schoolId,b=req.body||{};
+ if(!b.academic_year_id||!b.term_id||!b.class_id)return res.status(400).json({error:'Academic year, term and class are required'});
+ const period=(await db.query(`SELECT 1 FROM academic_years ay JOIN terms tm ON tm.academic_year_id=ay.id AND tm.school_id=ay.school_id WHERE ay.id=$1 AND ay.school_id=$2 AND tm.id=$3`,[b.academic_year_id,sid,b.term_id])).rowCount;
+ if(!period)return res.status(400).json({error:'The selected term does not belong to this school and academic year.'});
+ const classExists=(await db.query(`SELECT 1 FROM classes WHERE id=$1 AND school_id=$2`,[b.class_id,sid])).rowCount;
+ if(!classExists)return res.status(400).json({error:'Class does not belong to this school.'});
+ if(req.user.role==='CLASS_TEACHER'&&!await classTeacherHasAssignment(sid,req.user.user_id,b.class_id,b.academic_year_id))
+  return res.status(403).json({error:'You can only publish results for a class assigned to you as Class Teacher.'});
+ const learners=(await db.query(`SELECT l.id,l.first_name,l.middle_name,l.last_name FROM learner_enrollments e JOIN learners l ON l.id=e.learner_id WHERE e.school_id=$1 AND e.academic_year_id=$2 AND e.class_id=$3 AND COALESCE(e.status,'ACTIVE')='ACTIVE' AND COALESCE(l.is_active,true)=true ORDER BY l.last_name,l.first_name`,[sid,b.academic_year_id,b.class_id])).rows;
+ let sent=0,queued=0,skipped=0,failed=0;const details=[];
+ for(const l of learners){
+  const learnerName=[l.first_name,l.middle_name,l.last_name].filter(Boolean).join(' ');let report=null;
+  try{report=await buildTermReport(sid,l.id,b.academic_year_id,b.term_id);}catch(e){details.push({learner_id:l.id,learner:learnerName,status:'SKIPPED',reason:`Report error: ${e.message}`});skipped++;continue;}
+  if(!report){details.push({learner_id:l.id,learner:learnerName,status:'SKIPPED',reason:'No report data was generated for this learner and term.'});skipped++;continue;}
+  const guardianRows=(await db.query(`SELECT pg.id,pg.first_name,pg.last_name,pg.phone,COALESCE(pg.is_active,false) is_active,COALESCE(pg.sms_enabled,false) sms_enabled,COALESCE(pg.communication_consent,false) communication_consent FROM parent_guardians pg JOIN learner_guardians lg ON lg.parent_guardian_id=pg.id WHERE pg.school_id=$1 AND lg.learner_id=$2`,[sid,l.id])).rows;
+  const eligible=guardianRows.filter(g=>g.is_active&&g.sms_enabled&&g.communication_consent&&String(g.phone||'').trim());
+  if(!guardianRows.length){details.push({learner_id:l.id,learner:learnerName,status:'SKIPPED',reason:'No parent/guardian is linked to this learner.'});skipped++;continue;}
+  if(!eligible.length){for(const g of guardianRows){const reasons=[];if(!g.is_active)reasons.push('parent inactive');if(!g.sms_enabled)reasons.push('SMS disabled');if(!g.communication_consent)reasons.push('communication consent not enabled');if(!String(g.phone||'').trim())reasons.push('no phone number');details.push({learner_id:l.id,learner:learnerName,parent_guardian_id:g.id,parent:`${g.first_name||''} ${g.last_name||''}`.trim(),phone:g.phone||'',status:'SKIPPED',reason:reasons.join('; ')||'Parent is not eligible for SMS.'});}skipped++;continue;}
+  const body=String(b.message_template||`${report.school_name}: ${report.learner_name} ${report.term_name||'term'} results are published. Average ${report.overall_average==null?'—':Number(report.overall_average).toFixed(2)}, grade ${report.overall_grade||'—'}. Log in to ZELIMU CBC to view the full report.`).replaceAll('{learner}',report.learner_name).replaceAll('{average}',report.overall_average==null?'—':Number(report.overall_average).toFixed(2)).replaceAll('{grade}',report.overall_grade||'—');
+  for(const g of eligible){
+   const dup=await db.query(`SELECT id FROM communication_messages WHERE school_id=$1 AND learner_id=$2 AND parent_guardian_id=$3 AND academic_year_id=$4 AND term_id=$5 AND message_type='PUBLISHED_RESULTS' LIMIT 1`,[sid,l.id,g.id,b.academic_year_id,b.term_id]);
+   if(dup.rows[0]){details.push({learner_id:l.id,learner:learnerName,parent_guardian_id:g.id,parent:`${g.first_name||''} ${g.last_name||''}`.trim(),phone:g.phone,status:'SKIPPED',reason:'Result notification was already published to this parent for this learner, academic year and term.'});skipped++;continue;}
+   let status='QUEUED',provider=process.env.SMS_PROVIDER||'UNCONFIGURED',reason=null;
+   try{const d=await deliverSms({phone:g.phone,message:body,school_id:sid,learner_id:l.id});status=d.status;provider=d.provider||provider;}catch(e){reason=e.message;status='FAILED';failed++;}
+   if(status==='SENT')sent++;if(status==='QUEUED')queued++;
+   details.push({learner_id:l.id,learner:learnerName,parent_guardian_id:g.id,parent:`${g.first_name||''} ${g.last_name||''}`.trim(),phone:g.phone,status,reason:reason||null});
+   await db.query(`INSERT INTO communication_messages(school_id,learner_id,parent_guardian_id,class_id,channel,message_type,body,status,provider,failure_reason,created_by,sent_at,academic_year_id,term_id) VALUES($1,$2,$3,$4,'SMS','PUBLISHED_RESULTS',$5,$6,$7,$8,$9,CASE WHEN $6='SENT' THEN now() ELSE NULL END,$10,$11)`,[sid,l.id,g.id,b.class_id,body,status,provider,reason,req.user.user_id,b.academic_year_id,b.term_id]);
+  }
+ }
+ res.status(201).json({learners:learners.length,sent,queued,skipped,failed,details,message:'Class result publication completed; duplicate result notifications are skipped.'});
+ }catch(e){res.status(400).json({error:e.message})}});
 router.post('/:schoolId/link',schoolBoundary,roles('SCHOOL_ADMIN','ADMIN','CLASS_TEACHER','SENIOR_TEACHER'),async(req,res)=>{
  const sid=req.params.schoolId;
  try{
@@ -246,10 +293,13 @@ router.post('/:schoolId/link',schoolBoundary,roles('SCHOOL_ADMIN','ADMIN','CLASS
  }catch(e){res.status(400).json({error:e.message});}
 });
 router.get('/:schoolId/learner/:learnerId/parents',schoolBoundary,roles('SCHOOL_ADMIN','ADMIN','HEADTEACHER','DEPUTY_HEADTEACHER','SENIOR_TEACHER','CLASS_TEACHER','TEACHER'),async(req,res)=>{try{const q=await db.query(`SELECT pg.*,lg.is_primary FROM parent_guardians pg JOIN learner_guardians lg ON lg.parent_guardian_id=pg.id WHERE pg.school_id=$1 AND lg.learner_id=$2 ORDER BY lg.is_primary DESC,pg.last_name`,[req.params.schoolId,req.params.learnerId]);res.json(q.rows)}catch(e){res.status(500).json({error:'Unable to load learner parents'})}});
-router.post('/:schoolId/send',schoolBoundary,roles('SCHOOL_ADMIN','ADMIN'),async(req,res)=>{
+router.post('/:schoolId/send',schoolBoundary,roles('SCHOOL_ADMIN','ADMIN','CLASS_TEACHER'),async(req,res)=>{
  try{
   const b=req.body||{},sid=req.params.schoolId;
+  const classTeacher=req.user?.role==='CLASS_TEACHER';
   const manualRecipient=b.recipient_phone!==undefined;
+  if(classTeacher&&(manualRecipient||Array.isArray(b.parent_guardian_ids)))
+   return res.status(403).json({error:'Class Teachers can message only learners or parents in their assigned class.'});
   const recipientPhone=manualRecipient?normalizePublicationRecipientPhone(b.recipient_phone):null;
   if(manualRecipient&&!recipientPhone)
    return res.status(400).json({error:'Enter a valid phone number, such as 0712345678 or +254712345678.'});
@@ -259,12 +309,29 @@ router.post('/:schoolId/send',schoolBoundary,roles('SCHOOL_ADMIN','ADMIN'),async
   if(manualRecipient){
    classId=null;
    guardians=[{id:null,phone:recipientPhone}];
-  }else if(b.class_id){
+  }else if(b.class_id&&!b.learner_id){
    const classExists=await db.query('SELECT id FROM classes WHERE id=$1 AND school_id=$2',[b.class_id,sid]);
    if(!classExists.rowCount)return res.status(400).json({error:'Class does not belong to this school.'});
-   guardians=(await db.query(`SELECT DISTINCT pg.id,pg.phone FROM parent_guardians pg JOIN learner_guardians lg ON lg.parent_guardian_id=pg.id JOIN learner_enrollments le ON le.learner_id=lg.learner_id AND le.school_id=pg.school_id WHERE pg.school_id=$1 AND le.class_id=$2 AND pg.is_active AND pg.sms_enabled AND pg.communication_consent`,[sid,b.class_id])).rows;
+   if(classTeacher){
+    if(!b.academic_year_id)return res.status(400).json({error:'Academic year is required to message your class.'});
+    if(!await classTeacherHasAssignment(sid,req.user.user_id,b.class_id,b.academic_year_id))
+     return res.status(403).json({error:'You can only message parents in a class assigned to you as Class Teacher.'});
+    guardians=(await db.query(`SELECT DISTINCT pg.id,pg.phone FROM parent_guardians pg JOIN learner_guardians lg ON lg.parent_guardian_id=pg.id JOIN learner_enrollments le ON le.learner_id=lg.learner_id AND le.school_id=pg.school_id WHERE pg.school_id=$1 AND le.class_id=$2 AND le.academic_year_id=$3 AND COALESCE(le.status,'ACTIVE')='ACTIVE' AND pg.is_active AND pg.sms_enabled AND pg.communication_consent`,[sid,b.class_id,b.academic_year_id])).rows;
+   }else{
+    guardians=(await db.query(`SELECT DISTINCT pg.id,pg.phone FROM parent_guardians pg JOIN learner_guardians lg ON lg.parent_guardian_id=pg.id JOIN learner_enrollments le ON le.learner_id=lg.learner_id AND le.school_id=pg.school_id WHERE pg.school_id=$1 AND le.class_id=$2 AND pg.is_active AND pg.sms_enabled AND pg.communication_consent`,[sid,b.class_id])).rows;
+   }
   }else if(b.learner_id){
-   const learner=(await db.query('SELECT class_id FROM learners WHERE id=$1 AND school_id=$2',[b.learner_id,sid])).rows[0];
+   let learner;
+   if(classTeacher){
+    if(!b.academic_year_id)return res.status(400).json({error:'Academic year is required to message a learner parent.'});
+    learner=(await db.query(`SELECT le.class_id FROM learner_enrollments le JOIN learners l ON l.id=le.learner_id
+     WHERE le.learner_id=$1 AND le.school_id=$2 AND le.academic_year_id=$3
+       AND COALESCE(le.status,'ACTIVE')='ACTIVE' AND COALESCE(l.is_active,true)=true`,
+    [b.learner_id,sid,b.academic_year_id])).rows[0];
+    if(learner&&b.class_id&&String(learner.class_id)!==String(b.class_id))return res.status(403).json({error:'The selected learner is not in this class for the selected academic year.'});
+    if(learner&&!await classTeacherHasAssignment(sid,req.user.user_id,learner.class_id,b.academic_year_id))
+     return res.status(403).json({error:'You can only message parents of learners in your assigned class.'});
+   }else learner=(await db.query('SELECT class_id FROM learners WHERE id=$1 AND school_id=$2',[b.learner_id,sid])).rows[0];
    if(!learner)return res.status(400).json({error:'Learner does not belong to this school.'});
    classId=learner.class_id||null;
    guardians=(await db.query(`SELECT pg.id,pg.phone FROM parent_guardians pg JOIN learner_guardians lg ON lg.parent_guardian_id=pg.id WHERE pg.school_id=$1 AND lg.learner_id=$2 AND pg.is_active AND pg.sms_enabled AND pg.communication_consent`,[sid,b.learner_id])).rows;
@@ -304,7 +371,14 @@ router.post('/:schoolId/send',schoolBoundary,roles('SCHOOL_ADMIN','ADMIN'),async
  }
 });
 router.post('/:schoolId/results-ready',schoolBoundary,roles('SCHOOL_ADMIN','ADMIN'),async(req,res)=>{try{const b=req.body;if(!b.learner_id||!b.academic_year_id||!b.term_id)return res.status(400).json({error:'Learner, academic year and term are required'});const report=await buildTermReport(req.params.schoolId,b.learner_id,b.academic_year_id,b.term_id);if(!report)return res.status(404).json({error:'Report not found'});const guardians=(await db.query(`SELECT pg.id,pg.phone FROM parent_guardians pg JOIN learner_guardians lg ON lg.parent_guardian_id=pg.id WHERE pg.school_id=$1 AND lg.learner_id=$2 AND pg.is_active AND pg.sms_enabled AND pg.communication_consent`,[req.params.schoolId,b.learner_id])).rows;const body=`${report.school_name}: ${report.learner_name}'s ${report.term_name||'term'} results are ready. Average: ${report.overall_average==null?'—':Number(report.overall_average).toFixed(2)}. Log in to ZELIMU CBC to view the full report.`;const out=[];for(const g of guardians){let status='QUEUED',provider=process.env.SMS_PROVIDER||'UNCONFIGURED',failure=null;try{const d=await deliverSms({phone:g.phone,message:body,school_id:req.params.schoolId,learner_id:b.learner_id});status=d.status;provider=d.provider||provider;}catch(e){status='FAILED';failure=e.message;}const q=await db.query(`INSERT INTO communication_messages(school_id,learner_id,parent_guardian_id,channel,message_type,body,status,provider,error_message,created_by) VALUES($1,$2,$3,'SMS','RESULTS_READY',$4,$5,$6,$7,$8) RETURNING *`,[req.params.schoolId,b.learner_id,g.id,body,status,provider,failure,req.user.user_id]);out.push(q.rows[0]);}res.status(201).json({queued:out.filter(x=>x.status==='QUEUED').length,sent:out.filter(x=>x.status==='SENT').length,failed:out.filter(x=>x.status==='FAILED').length,messages:out,notice:process.env.SMS_PROVIDER?'SMS processed through the configured provider.':'Queued locally; configure an SMS provider before production sending.'})}catch(e){res.status(400).json({error:e.message})}});
-router.get('/:schoolId/history',schoolBoundary,roles('SCHOOL_ADMIN','ADMIN','HEADTEACHER'),async(req,res)=>{try{const q=await db.query(`SELECT cm.*,pg.first_name parent_first_name,pg.last_name parent_last_name,pg.phone,c.name class_name,c.stream FROM communication_messages cm LEFT JOIN parent_guardians pg ON pg.id=cm.parent_guardian_id LEFT JOIN classes c ON c.id=cm.class_id WHERE cm.school_id=$1 ORDER BY cm.created_at DESC LIMIT 200`,[req.params.schoolId]);res.json(q.rows)}catch(e){if(e.code==='42703')return res.status(503).json({error:'Apply database migration 048_communication_class_history.sql before using class-based communication history.'});res.status(500).json({error:'Unable to load communication history'})}});
+router.get('/:schoolId/history',schoolBoundary,roles('SCHOOL_ADMIN','ADMIN','HEADTEACHER','CLASS_TEACHER'),async(req,res)=>{try{
+ const classScope=req.user.role==='CLASS_TEACHER'?`AND EXISTS(
+  SELECT 1 FROM class_teacher_assignments cta JOIN teachers th ON th.id=cta.teacher_id AND th.school_id=cta.school_id
+  WHERE cta.school_id=cm.school_id AND cta.class_id=cm.class_id AND th.user_id=$2 AND COALESCE(th.is_active,true)=true
+ )`:'';
+ const params=req.user.role==='CLASS_TEACHER'?[req.params.schoolId,req.user.user_id]:[req.params.schoolId];
+ const q=await db.query(`SELECT cm.*,pg.first_name parent_first_name,pg.last_name parent_last_name,pg.phone,c.name class_name,c.stream FROM communication_messages cm LEFT JOIN parent_guardians pg ON pg.id=cm.parent_guardian_id LEFT JOIN classes c ON c.id=cm.class_id WHERE cm.school_id=$1 ${classScope} ORDER BY cm.created_at DESC LIMIT 200`,params);res.json(q.rows)
+}catch(e){if(e.code==='42703')return res.status(503).json({error:'Apply database migration 048_communication_class_history.sql before using class-based communication history.'});res.status(500).json({error:'Unable to load communication history'})}});
 router.delete('/:schoolId/history/:messageId',schoolBoundary,roles('SCHOOL_ADMIN','ADMIN'),async(req,res)=>{
  let client;
  try{

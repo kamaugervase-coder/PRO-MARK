@@ -1,6 +1,8 @@
 (function(){
 function initializeAssessmentHub(){
  const root=document.getElementById('assess');if(!root||root.dataset.zaHub)return;root.dataset.zaHub='1';
+ let role='';try{role=String(JSON.parse(localStorage.getItem('user')||'{}').role||'').toUpperCase()}catch{}
+ const admin=['PLATFORM_OWNER','SCHOOL_ADMIN','ADMIN'].includes(role);
  const heading=root.querySelector(':scope > .section-title');
  if(!heading)return;
  const setup=document.createElement('div');setup.className='za-pane';setup.id='zaAssessmentSetup';
@@ -33,7 +35,13 @@ function initializeAssessmentHub(){
  history:'<rect x="10" y="12" width="44" height="10" rx="3"/><path d="M14 22v28h36V22M26 30h12"/><g class="ah-twinkle"><circle cx="44" cy="42" r="7" fill="#081226"/><path d="M44 38v4l3 2"/></g>'
  };
  const grid=hub.querySelector('.ah-grid');
- cards.forEach(([name,desc,target,short,tag,hue,icon],i)=>{const b=document.createElement('button');b.type='button';b.className='ah-tile'+(icon==='history'?' ah-wide':'');b.style.setProperty('--c',hue);b.style.setProperty('--d',(i*70)+'ms');b.title=name+' — '+desc;b.innerHTML='<span class="ah-step">'+String(i+1).padStart(2,'0')+'</span><span class="ah-medal"><span class="ah-bubbles"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span><svg class="ah-icon" viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+icons[icon]+'</svg></span><span class="ah-name">'+short+'<small>'+tag+'</small></span>';b.addEventListener('click',()=>{
+ const classTeacherTargets=new Set(['teacherMarking','results','reports','pm24_15','classLists']);
+ const teacherTargets=new Set(['teacherMarking']);
+ const visibleCards=admin?cards:cards.filter(([, ,target])=>(role==='CLASS_TEACHER'?classTeacherTargets:teacherTargets).has(target));
+ setup.hidden=!admin;
+ hub.querySelector('.ah-status b').textContent=`${visibleCards.length} WORKSPACES READY`;
+ visibleCards.forEach(([name,desc,target,short,tag,hue,icon],i)=>{const b=document.createElement('button');b.type='button';b.className='ah-tile'+(icon==='history'?' ah-wide':'');b.style.setProperty('--c',hue);b.style.setProperty('--d',(i*70)+'ms');b.title=name+' — '+desc;b.innerHTML='<span class="ah-step">'+String(i+1).padStart(2,'0')+'</span><span class="ah-medal"><span class="ah-bubbles"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span><svg class="ah-icon" viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+icons[icon]+'</svg></span><span class="ah-name">'+short+'<small>'+tag+'</small></span>';b.addEventListener('click',()=>{
+  if(target==='setup'&&!admin)return;
   if(target==='setup'){openPane(target);return;}
   if(target==='teacherMarking' && document.getElementById('teacherMarking')?.classList.contains('teacher-only') && !document.getElementById('teacherMarking')?.offsetParent){alert('Teacher Mark Entry is available to authorised teachers. Administrators can manage marks and assignments in the other workspaces.');return;}
   if(typeof showSection==='function'){showSection(target);addAssessmentBackButton(target);document.getElementById(target)?.scrollIntoView({block:'start'});}else{alert('Workspace navigation is not ready. Please refresh.');}

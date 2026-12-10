@@ -74,19 +74,27 @@ async function resolveAssessmentForAssignment(client,sid,assignment,assessmentId
   return a;
 }
 
-// GET ASSESSMENTS LIST.
-// Teacher Mark Entry uses this as the first step in the established flow:
-// Assessment -> Class -> Subject -> learner roster.
-// Keep this query deliberately simple: return every configured assessment for
-// the selected school/year/term. The frontend/roster resolves duplicate legacy
-// records to the exact class+subject assessment without changing stored data.
-// Existing assessment/mark records are read only here.
-router.get('/:schoolId/:yearId/:termId',schoolBoundary,async(req,res)=>{
+// Teacher Mark Entry starts with Assessment -> Class -> Subject -> learner roster.
+// Teachers receive only assessments that match their active subject assignments.
+router.get('/:schoolId/:yearId/:termId',schoolBoundary,roles(...MARK_ROLES),async(req,res)=>{
   try{
     const sid=req.params.schoolId,yearId=req.params.yearId,termId=req.params.termId;
     await assertBelongs('academic_years',yearId,sid);
     await assertBelongs('terms',termId,sid);
+    await requireMarkEntryAccess(req,sid);
 
+    const teacherScoped=['TEACHER','SENIOR_TEACHER','CLASS_TEACHER'].includes(req.user.role);
+    const assignmentScope=teacherScoped?`AND EXISTS(
+      SELECT 1 FROM teacher_subject_assignments tsa
+      JOIN teachers th ON th.id=tsa.teacher_id AND th.school_id=tsa.school_id
+      WHERE tsa.school_id=a.school_id AND tsa.academic_year_id=a.academic_year_id
+        AND tsa.class_id IS NOT NULL AND th.user_id=$4
+        AND COALESCE(tsa.is_active,true)=true AND COALESCE(th.is_active,true)=true
+        AND (tsa.term_id=$3 OR tsa.term_id IS NULL)
+        AND (a.class_id IS NULL OR a.class_id=tsa.class_id)
+        AND (a.subject_id IS NULL OR a.subject_id=tsa.subject_id)
+    )`:'';
+    const params=teacherScoped?[sid,yearId,termId,req.user.user_id]:[sid,yearId,termId];
     const q=await db.query(`
       SELECT a.id,a.name,a.assessment_type,a.max_mark,a.weight,
              a.academic_year_id,a.term_id,a.deadline_at,a.status,
@@ -102,6 +110,7 @@ router.get('/:schoolId/:yearId/:termId',schoolBoundary,async(req,res)=>{
       WHERE a.school_id=$1::uuid
         AND a.academic_year_id=$2::uuid
         AND a.term_id=$3::uuid
+        ${assignmentScope}
         AND (
           a.assessment_type NOT IN ('OPENER','MID_TERM','END_TERM')
           OR a.include_in_final=true
@@ -116,17 +125,13 @@ router.get('/:schoolId/:yearId/:termId',schoolBoundary,async(req,res)=>{
         a.assessment_order NULLS LAST,
         a.created_at ASC,
         a.id`,
-      [sid,yearId,termId]
+      params
     );
 
     const rows=q.rows||[];
 
-    // Mark Entry must receive every valid assessment record. Do not collapse
-    // OPENER/MID_TERM/END_TERM by type here because separate classes/subjects
-    // can legitimately have separate assessment UUIDs. The Mark Entry roster
-    // resolves the selected assessment against the exact teacher assignment.
-    // Generic imported/configured assessments remain available as fallbacks.
-    // This is read-only presentation logic; no stored marks are changed.
+    // Keep distinct assessment records because class/subject assessments can
+    // legitimately share a type. The roster resolves each to the exact assignment.
     const chosen=[...rows];
 
     const order={OPENER:1,CAT:2,CAT1:2,CAT2:2,MID_TERM:3,END_TERM:4};
@@ -158,6 +163,7 @@ router.get('/:schoolId/:yearId/:termId/class/:classId/subjects',schoolBoundary,r
       JOIN subjects s ON s.id=tsa.subject_id
       WHERE tsa.school_id=$1 AND tsa.class_id=$2 AND tsa.academic_year_id=$3
         AND (tsa.term_id=$4 OR tsa.term_id IS NULL)
+        AND COALESCE(tsa.is_active,true)=true
         AND COALESCE(s.is_active,true)=true
       ORDER BY s.name,s.code
     `,[req.params.schoolId,req.params.classId,req.params.yearId,req.params.termId]);
@@ -167,15 +173,17 @@ router.get('/:schoolId/:yearId/:termId/class/:classId/subjects',schoolBoundary,r
 
 // Create the administrator-selected assessment set for every subject assigned to a class.
 router.post('/:schoolId/:yearId/:termId/class-bulk',schoolBoundary,roles('SCHOOL_ADMIN','ADMIN'),async(req,res)=>{
-  const b=req.body||{},sid=req.params.schoolId,classId=b.class_id;
+  const b=req.body||{},sid=req.params.schoolId;
   const definitions=Array.isArray(b.assessments)?b.assessments:[];
   const subjectIds=Array.isArray(b.subject_ids)?b.subject_ids.filter(Boolean):[];
-  if(!classId)return res.status(400).json({error:'Select a class first.'});
+  const classIds=[...new Set((Array.isArray(b.class_ids)?b.class_ids:[b.class_id]).filter(Boolean).map(String))];
+  if(!classIds.length)return res.status(400).json({error:'Select at least one class.'});
+  if(classIds.length>100)return res.status(400).json({error:'Select no more than 100 classes at a time.'});
   if(!definitions.length||definitions.length>30)return res.status(400).json({error:'Add between 1 and 30 exams or CATs.'});
   try{
     await assertBelongs('academic_years',req.params.yearId,sid);
     await assertBelongs('terms',req.params.termId,sid);
-    await assertBelongs('classes',classId,sid);
+    for(const classId of classIds)await assertBelongs('classes',classId,sid);
     const seenNames=new Set();
     const normalized=definitions.map((item,index)=>{
       const name=String(item?.name||'').trim();
@@ -193,46 +201,59 @@ router.post('/:schoolId/:yearId/:termId/class-bulk',schoolBoundary,roles('SCHOOL
         'mid term':'MID_TERM',
         'end term':'END_TERM'
       }[canonical]||'CUSTOM');
-      return {name,kind,type,max,order:(index+1)*10};
+      const status=String(item?.status|| (item?.enabled===false?'CLOSED':'OPEN')).toUpperCase();
+      if(!['OPEN','CLOSED'].includes(status))throw Object.assign(new Error(`Invalid marks-entry status for ${name}.`),{status:400});
+      return {name,kind,type,max,order:(index+1)*10,status};
     });
-    let subjects=(await db.query(`
-      SELECT DISTINCT s.id,s.code,s.name
-      FROM teacher_subject_assignments tsa JOIN subjects s ON s.id=tsa.subject_id
-      WHERE tsa.school_id=$1 AND tsa.class_id=$2 AND tsa.academic_year_id=$3
-        AND COALESCE(s.is_active,true)=true
-      ORDER BY s.name,s.code
-    `,[sid,classId,req.params.yearId])).rows;
-    if(subjectIds.length)subjects=subjects.filter(s=>subjectIds.includes(s.id));
-    if(!subjects.length)return res.status(400).json({error:'No subjects are assigned to this class for the selected academic year/term.'});
+    const classSubjects=[];
+    for(const classId of classIds){
+      let subjects=(await db.query(`
+        SELECT DISTINCT s.id,s.code,s.name
+        FROM teacher_subject_assignments tsa JOIN subjects s ON s.id=tsa.subject_id
+        WHERE tsa.school_id=$1 AND tsa.class_id=$2 AND tsa.academic_year_id=$3
+          AND (tsa.term_id=$4 OR tsa.term_id IS NULL)
+          AND COALESCE(tsa.is_active,true)=true AND COALESCE(s.is_active,true)=true
+        ORDER BY s.name,s.code
+      `,[sid,classId,req.params.yearId,req.params.termId])).rows;
+      if(subjectIds.length)subjects=subjects.filter(s=>subjectIds.includes(s.id));
+      if(!subjects.length){
+        const cls=(await db.query(`SELECT name,stream FROM classes WHERE id=$1 AND school_id=$2`,[classId,sid])).rows[0];
+        return res.status(400).json({error:`No subjects are assigned to ${[cls?.name,cls?.stream].filter(Boolean).join(' ')} for the selected academic year/term.`});
+      }
+      classSubjects.push({classId,subjects});
+    }
     const client=await db.pool.connect(),created=[],skipped=[];
     try{
       await client.query('BEGIN');
       for(const definition of normalized){
-        for(const subject of subjects){
-          const exists=await client.query(`
-            SELECT id FROM assessments
-            WHERE school_id=$1 AND academic_year_id=$2 AND term_id=$3
-              AND class_id=$4 AND subject_id=$5 AND assessment_type=$6
-              AND lower(name)=lower($7) LIMIT 1`,
-          [sid,req.params.yearId,req.params.termId,classId,subject.id,definition.type,definition.name]);
-          if(exists.rowCount){skipped.push({subject_id:subject.id,assessment_type:definition.type,name:definition.name});continue;}
-          const q=await client.query(`
-            INSERT INTO assessments(
-              school_id,academic_year_id,term_id,name,assessment_type,max_mark,weight,
-              include_in_final,combine_group,assessment_order,status,class_id,subject_id,
-              cat_enabled,final_conversion_weight
-            ) VALUES($1,$2,$3,$4,$5,$6,0,$7,$8,$9,'OPEN',$10,$11,$12,0)
-            RETURNING *`,
-          [sid,req.params.yearId,req.params.termId,definition.name,definition.type,definition.max,
-           definition.kind!=='CAT',definition.kind==='CAT'?'CATS':null,definition.order,
-           classId,subject.id,definition.kind==='CAT']);
-          created.push(q.rows[0]);
+        for(const {classId,subjects} of classSubjects){
+          for(const subject of subjects){
+            const exists=await client.query(`
+              SELECT id FROM assessments
+              WHERE school_id=$1 AND academic_year_id=$2 AND term_id=$3
+                AND class_id=$4 AND subject_id=$5 AND assessment_type=$6
+                AND lower(name)=lower($7) LIMIT 1`,
+            [sid,req.params.yearId,req.params.termId,classId,subject.id,definition.type,definition.name]);
+            if(exists.rowCount){skipped.push({class_id:classId,subject_id:subject.id,assessment_type:definition.type,name:definition.name});continue;}
+            const q=await client.query(`
+              INSERT INTO assessments(
+                school_id,academic_year_id,term_id,name,assessment_type,max_mark,weight,
+                include_in_final,combine_group,assessment_order,status,class_id,subject_id,
+                cat_enabled,final_conversion_weight
+              ) VALUES($1,$2,$3,$4,$5,$6,0,$7,$8,$9,$10,$11,$12,$13,0)
+              RETURNING *`,
+            [sid,req.params.yearId,req.params.termId,definition.name,definition.type,definition.max,
+             definition.kind!=='CAT',definition.kind==='CAT'?'CATS':null,definition.order,definition.status,
+             classId,subject.id,definition.kind==='CAT']);
+            created.push(q.rows[0]);
+          }
         }
       }
       await client.query('COMMIT');
     }catch(e){await client.query('ROLLBACK');throw e}finally{client.release()}
     invalidateReportCaches(); invalidateReportPdfCache(); invalidateResultsCaches(); invalidateMeritCaches();
-    res.status(201).json({created:created.length,skipped:skipped.length,assessments:created,subjects:subjects.length,message:`Created ${created.length} assessment(s) for ${subjects.length} subject(s).`});
+    const subjectCount=classSubjects.reduce((count,item)=>count+item.subjects.length,0);
+    res.status(201).json({created:created.length,skipped:skipped.length,assessments:created,classes:classIds.length,subjects:subjectCount,message:`Created ${created.length} assessment(s) across ${classIds.length} class(es) and ${subjectCount} class-subject assignments.`});
   }catch(e){res.status(e.status||400).json({error:e.message});}
 });
 
@@ -675,12 +696,23 @@ router.get('/:schoolId/marks',schoolBoundary,roles('PLATFORM_OWNER','SCHOOL_ADMI
     // Saved-mark visibility is deliberately narrow:
     // administrators/owners choose a class and then only subjects configured for that class;
     // teacher-level users can only trace marks for their own assigned subject/class.
-    const teacherRoles=['TEACHER','CLASS_TEACHER','SENIOR_TEACHER'];
-    if(teacherRoles.includes(req.user.role)){
+    const subjectTeacherRoles=['TEACHER','SENIOR_TEACHER'];
+    if(subjectTeacherRoles.includes(req.user.role)){
       if(!cls || !sub) return res.status(400).json({error:'Select your class and subject to view saved marks.'});
       const teacherPart=`EXISTS (SELECT 1 FROM teacher_subject_assignments tsa JOIN teachers tt ON tt.id=tsa.teacher_id WHERE tsa.school_id=m.school_id AND tt.user_id=$${n} AND tt.school_id=m.school_id AND tsa.academic_year_id=m.academic_year_id AND tsa.class_id=m.class_id AND tsa.subject_id=m.subject_id AND COALESCE(tsa.is_active,true)=true AND (tsa.term_id=m.term_id OR tsa.term_id IS NULL))`;
       params.push(req.user.user_id); n++;
       where+=` AND ${teacherPart}`;
+    }else if(req.user.role==='CLASS_TEACHER'){
+      if(!cls)return res.status(400).json({error:'Select your assigned class to view saved marks.'});
+      const classTeacherPart=`EXISTS (
+        SELECT 1 FROM class_teacher_assignments cta
+        JOIN teachers ct ON ct.id=cta.teacher_id AND ct.school_id=cta.school_id
+        WHERE cta.school_id=m.school_id AND cta.class_id=m.class_id
+          AND cta.academic_year_id=m.academic_year_id AND ct.user_id=$${n}
+          AND COALESCE(ct.is_active,true)=true
+      )`;
+      params.push(req.user.user_id);n++;
+      where+=` AND ${classTeacherPart}`;
     }else if(req.user.role==='HEADTEACHER' || req.user.role==='DEPUTY_HEADTEACHER'){
       if(!cls) return res.status(400).json({error:'Select a class to view saved marks.'});
     }else if(req.user.role==='PLATFORM_OWNER' || req.user.role==='SCHOOL_ADMIN' || req.user.role==='ADMIN'){

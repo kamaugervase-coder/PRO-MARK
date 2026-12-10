@@ -2,7 +2,7 @@
 const token=localStorage.getItem('token'),rawUser=localStorage.getItem('user');if(!token||!rawUser){location.href='/login.html';return;}let user;try{user=JSON.parse(rawUser)}catch{localStorage.clear();location.href='/login.html';return;}
 const isPlatformOwner=user.role==='PLATFORM_OWNER';let sid=user.school_id||new URLSearchParams(location.search).get('school_id');if(isPlatformOwner&&!sid){location.href='/owner.html';return;}if(!sid){location.href='/owner.html';return;}const isAdmin=isPlatformOwner||['SCHOOL_ADMIN','ADMIN'].includes(user.role),isBursar=user.role==='BURSAR',isFinance=isAdmin||isBursar,isSubjectTeacher=user.role==='TEACHER',isTeacher=isSubjectTeacher||user.role==='CLASS_TEACHER',isLeadership=['HEADTEACHER','DEPUTY_HEADTEACHER','SENIOR_TEACHER'].includes(user.role),isClassTeacher=user.role==='CLASS_TEACHER',isAnyTeacher=isTeacher;
 const $=id=>document.getElementById(id), api=async(url,opt={})=>{const headers=Object.assign({'Authorization':'Bearer '+localStorage.getItem('token')},opt.headers||{});if(opt.body&&typeof opt.body!=='string'&&!(opt.body instanceof FormData)){headers['Content-Type']='application/json';opt.body=JSON.stringify(opt.body);}const method=String(opt.method||'GET').toUpperCase();let r,lastError;for(let attempt=0;attempt<(method==='GET'?2:1);attempt++){try{r=await fetch(url,{...opt,headers,cache:method==='GET'?'no-store':opt.cache});break}catch(e){lastError=e;if(attempt<1)await new Promise(resolve=>setTimeout(resolve,250));}}if(!r){throw new Error(`Unable to reach the ZELIMU CBC server for this request. Please try again. (${lastError?.message||'network error'})`);}const raw=await r.text();let d={};if(raw.trim()){try{d=JSON.parse(raw)}catch{throw new Error(`Server returned an invalid response (HTTP ${r.status}).`)}}if(r.status===401){localStorage.removeItem('token');localStorage.removeItem('user');location.href='/login.html';throw new Error('Session expired. Please sign in again.')}if(!r.ok){const msg=d.error||`Request failed (${r.status})`;throw new Error(`${msg} [HTTP ${r.status}] ${url}`);}return d;};
-function opts(el,arr,label,empty='Select…'){if(!el)return;el.innerHTML='';const e=document.createElement('option');e.value='';e.textContent=empty;el.appendChild(e);for(const x of arr){const o=document.createElement('option');o.value=x.id;o.textContent=label(x);el.appendChild(o);}}
+function opts(el,arr,label,empty='Select…'){if(!el)return;el.innerHTML='';if(!el.multiple){const e=document.createElement('option');e.value='';e.textContent=empty;el.appendChild(e);}for(const x of arr){const o=document.createElement('option');o.value=x.id;o.textContent=label(x);el.appendChild(o);}}
 async function terms(yearId,el,keepBlank=false,emptyLabel){if(!yearId){if(el)el.innerHTML=`<option value="">${emptyLabel||'Select term…'}</option>`;return [];}const previous=el?.value||'';const raw=await api(`/api/school/${sid}/terms/${yearId}`);const r=Array.isArray(raw)?raw:(Array.isArray(raw?.terms)?raw.terms:[]);state.terms[yearId]=r;if(el){opts(el,r,x=>x?.name||`Term ${x?.term_no||''}`,emptyLabel);if(previous&&r.some(x=>String(x.id)===String(previous)))el.value=previous;else if(r.length&&!keepBlank)el.value=r[0].id;} if(el?.id==='dateTerm')syncCalendarDates(r,el.value); return r;}
 function syncCalendarDates(rows,termId){const t=(rows||[]).find(x=>String(x.id)===String(termId));if(!t)return;if($('openingDate'))$('openingDate').value=t.opening_date||t.start_date||'';if($('closingDate'))$('closingDate').value=t.closing_date||t.end_date||'';if($('reopeningDate'))$('reopeningDate').value=t.reopening_date||'';}
 const state={schoolId:sid,years:[],terms:{},levels:[],classes:[],subjects:[],teachers:[],learners:[],assignments:[],classTeacherAssignments:[],resources:[]};let markSaveTimer=null;
@@ -88,6 +88,7 @@ function applyRoleView(){
   // put inline display:block/display:none on .nav-managed-section because
   // that overrides the tab CSS and makes every section visible at once.
   document.querySelectorAll('.admin-only').forEach(x=>x.classList.toggle('role-hidden',!isAdmin));
+  const assessmentHub=$('assess');if(assessmentHub)assessmentHub.classList.toggle('role-hidden',!(isAdmin||isTeacher));
   document.querySelectorAll('.admin-or-leadership').forEach(x=>x.classList.toggle('role-hidden',!(isAdmin||isLeadership)));
   document.querySelectorAll('.class-teacher-analytics').forEach(x=>x.classList.toggle('role-hidden',!(isAdmin||isLeadership||isClassTeacher||isSubjectTeacher)));
   document.querySelectorAll('.teacher-only').forEach(x=>x.classList.toggle('role-hidden',!isTeacher));
@@ -102,11 +103,12 @@ function applyRoleView(){
     const t=b.dataset.target;
     let allowed=isBursar?t==='pm24_28':true;
     if(t==='documentCentre') allowed=isAdmin||isLeadership;
-    if(['identity','documents','academic','assign','assess','markControl','leadership','userControl'].includes(t)) allowed=isAdmin;
+    if(['identity','documents','academic','assign','markControl','leadership','userControl'].includes(t)) allowed=isAdmin;
+    if(t==='assess')allowed=isAdmin||isTeacher;
     if(t==='analytics') allowed=isAdmin||isLeadership||isClassTeacher||isSubjectTeacher;
     if(t==='teacherMarking') allowed=isTeacher;
     if(['results','merit','reports'].includes(t)) allowed=isAdmin||isLeadership||isClassTeacher;
-    if(t.startsWith('pm24_')){ const n=Number(t.split('_')[1]); if(isAdmin) allowed=true; else if(isBursar) allowed=n===28; else if(isLeadership) allowed=[6,7,9,10,11,12,13,14,15,16,19,20,21,24,25,26].includes(n); else if(isClassTeacher) allowed=[4,7,8,9,11,12,13,16,25,26].includes(n); else if(isAnyTeacher) allowed=[8,9,11,25,26].includes(n); else allowed=false; if(n===27) allowed=isAdmin; if(n===28) allowed=isFinance; }
+    if(t.startsWith('pm24_')){ const n=Number(t.split('_')[1]); if(isAdmin) allowed=true; else if(isBursar) allowed=n===28; else if(isLeadership) allowed=[6,7,9,10,11,12,13,14,15,16,19,20,21,24,25,26].includes(n); else if(isClassTeacher) allowed=[4,7,8,9,11,12,13,15,16,25,26].includes(n); else if(isAnyTeacher) allowed=[8,9,11,25,26].includes(n); else allowed=false; if(n===27) allowed=isAdmin; if(n===28) allowed=isFinance; }
     if(t==='people') allowed=isAdmin||isClassTeacher||isLeadership;
     if(t==='resources') allowed=isAdmin||isLeadership||isClassTeacher||isAnyTeacher;
     if(t==='classLists') allowed=isAdmin||isClassTeacher||isLeadership||isTeacher;
@@ -217,7 +219,7 @@ async function loadUserControl(){
   }catch(e){box.innerHTML=`<div class="notice">${esc(e.message)}</div>`;}
 }
 async function loadLeadership(){try{const r=await api(`/api/people/${sid}/leadership`);$('leadershipList').innerHTML=r.map(x=>`<div class="item assignment-card"><span><b>${x.first_name||''} ${x.last_name||''}</b><br><span class="muted small">${x.staff_no||''} · ${x.login_email||x.email||''}</span></span><span class="pill">${x.role.replaceAll('_',' ')}</span></div>`).join('')||'<div class="notice">No leadership roles assigned yet.</div>';}catch(e){$('leadershipList').innerHTML='<div class="notice">Leadership information is available to authorized administrators.</div>';}}
-function renderAssignments(){const cq=$('assignmentClassFilter').value,tq=$('assignmentTeacherFilter').value,sq=$('assignmentSubjectFilter').value,q=($('assignmentSearch').value||'').toLowerCase(),period=state.academicPeriod;let rows=state.assignments.filter(x=>(!period||(String(x.academic_year_id)===period.yearId&&(!x.term_id||!period.termId||String(x.term_id)===period.termId)))&&(!cq||x.class_id===cq)&&(!tq||x.teacher_id===tq)&&(!sq||x.subject_id===sq)&&`${x.subject_name} ${x.class_name} ${x.teacher_first_name} ${x.teacher_last_name}`.toLowerCase().includes(q));$('assignmentSummary').textContent=`Showing ${rows.length} assignment${rows.length===1?'':'s'}`;$('assignments').innerHTML=rows.map(x=>`<div class="item assignment-card"><span><b>${x.subject_name}</b><br><span class="muted small">${x.class_name} ${x.stream||''} · ${x.level_name||''} · ${x.year_label} ${x.term_name||'All terms'}</span></span><span class="pill">${x.teacher_first_name} ${x.teacher_last_name}</span></div>`).join('')||'<div class="notice">No assignments match the filters.</div>';}
+function renderAssignments(){const cq=$('assignmentClassFilter').value,tq=$('assignmentTeacherFilter').value,sq=$('assignmentSubjectFilter').value,q=($('assignmentSearch').value||'').toLowerCase(),period=state.academicPeriod;let rows=state.assignments.filter(x=>(!period||(String(x.academic_year_id)===period.yearId&&(!x.term_id||!period.termId||String(x.term_id)===period.termId)))&&(!cq||x.class_id===cq)&&(!tq||x.teacher_id===tq)&&(!sq||x.subject_id===sq)&&`${x.subject_name} ${x.class_name} ${x.teacher_first_name} ${x.teacher_last_name}`.toLowerCase().includes(q));$('assignmentSummary').textContent=`Showing ${rows.length} assignment${rows.length===1?'':'s'}; inactive assignments are retained for history.`;$('assignments').innerHTML=rows.map(x=>`<div class="item assignment-card"><span><b>${esc(x.subject_name)}</b><br><span class="muted small">${esc(x.class_name)} ${esc(x.stream||'')} · ${esc(x.level_name||'')} · ${esc(x.year_label)} ${esc(x.term_name||'All terms')}</span></span><span class="pill">${esc(x.teacher_first_name)} ${esc(x.teacher_last_name)} · ${x.is_active===false?'INACTIVE':'ACTIVE'}</span></div>`).join('')||'<div class="notice">No assignments match the filters.</div>';}
 function renderClassTeachers(list){const box=$('classTeachers');if(!box)return;const period=state.academicPeriod;const rows=(list||[]).filter(x=>x&&x.class_id&&(!period||(String(x.academic_year_id)===period.yearId&&(!x.term_id||!period.termId||String(x.term_id)===period.termId))));box.innerHTML=rows.map(x=>`<div class="item assignment-card"><span><b>${esc(x.teacher_first_name||'')} ${esc(x.teacher_last_name||'')}</b><br><span class="muted small">${esc(x.class_name||'')} ${esc(x.stream||'')} · ${esc(x.level_name||'')} · ${esc(x.year_label||'')} · ${esc(x.term_name||'All terms')}</span></span><span class="actions"><button type="button" class="btn mini class-teacher-select" data-teacher-id="${x.teacher_id}" data-class-id="${x.class_id}">Manage</button></span></div>`).join('')||'<div class="notice">No Class Teacher assignments found.</div>';}
 async function openLearner(id){
  const l=state.learners.find(x=>String(x.id)===String(id));if(!l)return;
@@ -361,6 +363,36 @@ async function loadMeritAssessments(){const y=$('mYear')?.value,t=$('mTerm')?.va
 async function generateMerit(){const y=$('mYear')?.value,t=$('mTerm')?.value,c=$('mClass')?.value,a=$('mAssessment')?.value;if(!y||!t||!c)return alert('Select academic year, term and class first.');const b=$('generateMerit');setBusy(b,true,'Generating…');try{const qs=new URLSearchParams({academic_year_id:y,term_id:t,class_id:c});if(a)qs.set('assessment_id',a);const r=await api(`/api/merit/${sid}?${qs.toString()}`);const rows=r.rows||[];
  if(!rows.length && r.diagnostics){$('meritStatus').textContent='No merit data was generated — see the explanation below.';$('meritRows').innerHTML=`<div class="notice"><b>Why nothing was generated:</b><br>${esc(r.diagnostics)}</div>`;return;}
  const assessmentNames=[...new Set(rows.flatMap(x=>x.assessments_used||[]).map(a=>String(a.name||a.type||'').trim()).filter(Boolean))];const assessmentNote=assessmentNames.length?`Main assessments used: ${assessmentNames.map(esc).join(' · ')}`:'Main assessments used: —';$('meritStatus').textContent=`Merit list generated successfully. ${rows.length} learner(s) ranked by AVERAGE MARK. Average = total marks ÷ subjects assessed. ${assessmentNote}`;const subjects=[...new Map(rows.flatMap(x=>x.subjects||[]).map(s=>[s.subject_id,s])).values()];const head=subjects.map(s=>`<th>${esc(s.subject_name)}<br><span class="muted small">Mark · Grade</span></th>`).join('');const body=rows.map(x=>{const learnerName=[x.first_name,x.middle_name,x.last_name].filter(Boolean).join(' ')||'—';const classLabel=x.class_name?`${x.class_name}${x.class_stream?' / '+x.class_stream:''}`:'';return `<tr><td>${esc(x.admission_no||'—')}</td><td>${esc(x.assessment_no||'—')}</td><td><b>${esc(learnerName)}</b></td><td>${esc(classLabel||'—')}</td>${subjects.map(s=>{const got=(x.subjects||[]).find(v=>v.subject_id===s.subject_id);return `<td>${got?`<b>${fmtMark(got.display_average??got.average)}</b> · <strong>${esc(got.grade||'—')}</strong>`:'—'}</td>`}).join('')}<td><b>${fmtMark(x.total_mark)}</b></td><td><b>${fmtMark(x.average_mark)}</b></td><td><b>${x.class_rank==null?'—':String(x.class_rank)}</b></td><td><b>${x.overall_rank==null?'—':String(x.overall_rank)}</b></td><td><strong>${esc(x.overall_grade||'—')}</strong></td></tr>`}).join('');const subjRank=(r.subject_rankings||[]).map((x,i)=>`<tr><td>${i+1}</td><td>${esc(x.subject_name)}</td><td>${fmtMark(x.average)}</td><td><strong>${esc(x.grade||'—')}</strong></td><td>${esc(x.teacher_name||'—')}</td><td>${x.learner_count}</td></tr>`).join('');$('meritRows').innerHTML=`<div class="notice"><b>ASSESSMENTS USED:</b> ${assessmentNames.length?assessmentNames.map(esc).join(' · '):'—'}</div><div class="table-wrap merit-table-wrap"><table class="merit-sheet"><thead><tr><th>ADM. NO.</th><th>ASSES. NO.</th><th>Learner</th><th>Class / Stream</th>${head}<th>Total Mark</th><th>Average</th><th>Class Pos.</th><th>Overall Pos.</th><th>Grade</th></tr></thead><tbody>${body||'<tr><td colspan="7">No merit data available.</td></tr>'}</tbody></table></div><div class="card-subsection"><h3>Subject performance ranking</h3><div class="table-wrap merit-table-wrap"><table class="merit-sheet merit-subject-table"><thead><tr><th>Rank</th><th>Subject</th><th>Class Average</th><th>Grade</th><th>Teacher</th><th>Learners</th></tr></thead><tbody>${subjRank||'<tr><td colspan="6">No subject performance available.</td></tr>'}</tbody></table></div></div>`;}catch(e){$('meritStatus').textContent=`Unable to generate merit list: ${e.message}`;}finally{setBusy(b,false);}}
+function meritPdfRequest(){
+ const y=$('mYear')?.value,t=$('mTerm')?.value,c=$('mClass')?.value,a=$('mAssessment')?.value;
+ if(!y||!t||!c)throw new Error('Select academic year, term and class first.');
+ const params=new URLSearchParams({academic_year_id:y,term_id:t,class_id:c});
+ if(a)params.set('assessment_id',a);
+ const slug=value=>String(value||'').normalize('NFKD').replace(/[\u0300-\u036f]/g,'').replace(/[^a-zA-Z0-9]+/g,'-').replace(/^-|-$/g,'');
+ const exam=$('mAssessment')?.selectedOptions?.[0]?.textContent||'All-Main-Exams';
+ const classLabel=$('mClass')?.selectedOptions?.[0]?.textContent||'Class';
+ const yearLabel=state.years?.find(row=>String(row.id)===String(y))?.year_label||y;
+ const termLabel=$('mTerm')?.selectedOptions?.[0]?.textContent||t;
+ return {url:`/api/merit/${sid}/pdf?${params}`,filename:`ZELIMU-CBC-Merit-${[exam,classLabel,termLabel,yearLabel].map(slug).filter(Boolean).join('-')}.pdf`};
+}
+function wireMeritPdfActions(){
+ $('meritPdf')?.addEventListener('click',async event=>{
+  event.preventDefault();event.stopImmediatePropagation();
+  const button=$('meritPdf');
+  try{
+   const request=meritPdfRequest();setBusy(button,true,'Downloading…');
+   const blob=await fetchProtectedPdfBlob(request.url),url=URL.createObjectURL(blob),anchor=document.createElement('a');
+   anchor.href=url;anchor.download=request.filename;document.body.appendChild(anchor);anchor.click();anchor.remove();
+   setTimeout(()=>URL.revokeObjectURL(url),60000);
+   $('meritStatus').textContent=`Downloaded ${request.filename}.`;
+  }catch(error){$('meritStatus').textContent=error.message;alert(error.message);}
+  finally{setBusy(button,false);}
+ },true);
+ safeOn('meritPdfPreview','click',()=>{
+  try{const request=meritPdfRequest();openProtectedPdf(request.url).catch(error=>alert(error.message));}
+  catch(error){alert(error.message);}
+ });
+}
 async function setupClassTeacherWorkspace(){
  const box=$('myClassTeacherList'); if(!box||!isClassTeacher)return;
  const rows=state.classTeacherAssignments||[];
@@ -553,6 +585,8 @@ async function setupResultFilters(){
  let cls=[],subs=[];
  if(isAdmin||isLeadership){
    cls=[...(state.classes||[])];
+ }else if(isClassTeacher){
+   cls=state.classTeacherAssignments.filter(x=>String(x.academic_year_id)===String(y)).map(x=>({id:x.class_id,name:x.class_name,stream:x.stream,level_name:x.level_name}));
  }else{
    cls=(state.teacherAssignments||[]).filter(x=>String(x.academic_year_id)===String(y)).map(x=>({id:x.class_id,name:x.class_name,stream:x.stream,level_name:x.level_name}));
  }
@@ -569,6 +603,11 @@ async function rebuildResultSubjects(){
  let subs=[];
  if(isAdmin||isLeadership){
    subs=(state.assignments||[]).filter(x=>String(x.class_id)===c&&String(x.academic_year_id)===y).map(x=>({id:x.subject_id,code:x.subject_code,name:x.subject_name}));
+ }else if(isClassTeacher){
+   const termId=String($('resTerm')?.value||'');
+   if(!termId){opts($('resSubject'),[],x=>x.name,'Select subject…');return;}
+   try{subs=await api(`/api/assessments/${sid}/${y}/${termId}/class/${c}/subjects`);}
+   catch(error){opts($('resSubject'),[],x=>x.name,'Subjects unavailable');return;}
  }else{
    subs=(state.teacherAssignments||[]).filter(x=>String(x.class_id)===c&&String(x.academic_year_id)===y).map(x=>({id:x.subject_id,code:x.subject_code,name:x.subject_name}));
  }
@@ -611,13 +650,24 @@ function wireAcademicForms(){
  safeOn('yearCancelEdit','click',resetYearForm);
  safeOn('years','click',e=>{const b=e.target.closest('[data-year-edit]');if(!b)return;const y=(state.years||[]).find(v=>String(v.id)===String(b.dataset.yearEdit));if(!y)return;const f=$('yearForm');f.dataset.yearId=y.id;f.year_label.value=y.year_label||'';f.start_date.value=String(y.start_date||'').slice(0,10);f.end_date.value=String(y.end_date||'').slice(0,10);f.status.value=y.status||'PLANNED';$('yearFormTitle').textContent='Edit academic year';$('yearSubmit').textContent='Save academic year';$('yearCancelEdit').style.display='inline-block';$('yearMsg').textContent='Editing an existing academic year.';f.scrollIntoView({behavior:'smooth',block:'center'});});
  safeOn('yearForm','submit',async e=>{e.preventDefault();const f=e.target,id=f.dataset.yearId;try{const r=await api(`/api/school/${sid}/academic-years${id?'/'+encodeURIComponent(id):''}`,{method:id?'PUT':'POST',body:Object.fromEntries(new FormData(f))});resetYearForm();await load();alert(id?`Academic year ${r.year_label||''} updated.`:`Academic year ${r.year?.year_label||''} created with Term 1–3.`);}catch(x){alert(x.message);}});safeOn('classForm','submit',async e=>{e.preventDefault();try{await api(`/api/people/${sid}/classes`,{method:'POST',body:Object.fromEntries(new FormData(e.target))});e.target.reset();await load();alert('Class created successfully.');}catch(x){alert(x.message);}});safeOn('subjectForm','submit',async e=>{e.preventDefault();try{await api(`/api/people/${sid}/subjects`,{method:'POST',body:Object.fromEntries(new FormData(e.target))});e.target.reset();await load();alert('Subject created successfully.');}catch(x){alert(x.message);}});safeOn('termDatesForm','submit',async e=>{e.preventDefault();try{const f=new FormData(e.target);const termId=f.get('term_id');const opening=f.get('opening_date'),closing=f.get('closing_date'),reopening=f.get('reopening_date');await api(`/api/school/${sid}/terms/${termId}`,{method:'PUT',body:{opening_date:opening,closing_date:closing,reopening_date:reopening}});$('calendarDateMsg').textContent='School calendar dates saved exactly as entered.';await terms($('learnerYear').value,$('dateTerm'));}catch(x){$('calendarDateMsg').textContent=x.message;}});}
-function renderTeacherAssignmentManager(){const tid=$('tamTeacher')?.value;if(!tid)return;const rows=(state.assignments||[]).filter(x=>String(x.teacher_id)===String(tid));$('tamSummary').textContent=`${rows.length} subject/class assignment${rows.length===1?'':'s'} found for the selected teacher.`;$('tamAssignments').innerHTML=rows.map(x=>`<div class="item assignment-card"><span><b>${esc(x.subject_name||'Subject')}</b><br><span class="muted small">${esc(x.class_name||'Class')} ${esc(x.stream||'')} · ${esc(x.year_label||'')} · ${esc(x.term_name||'All terms')}</span></span><span class="pill">${esc(x.teacher_first_name||'')} ${esc(x.teacher_last_name||'')}</span></div>`).join('')||'<div class="notice">No subject assignments yet.</div>';}
-function wireTeacherAssignmentManager(){safeOn('tamTeacher','change',renderTeacherAssignmentManager);safeOn('tamYear','change',async()=>{await terms($('tamYear').value,$('tamTerm'),true,'All terms (recommended)');});safeOn('aYear','change',async()=>{await terms($('aYear').value,$('aTerm'),true,'All terms (recommended)');});safeOn('ctYear','change',async()=>{await terms($('ctYear').value,$('ctTerm'),true,'All terms (recommended)');});safeOn('tamAssignSubject','click',async()=>{try{const b={teacher_id:$('tamTeacher').value,subject_id:$('tamSubject').value,class_id:$('tamClass').value,academic_year_id:$('tamYear').value,term_id:$('tamTerm').value};if(!b.teacher_id||!b.subject_id||!b.class_id||!b.academic_year_id)return alert('Select teacher, year, class and subject first.');await api(`/api/people/${sid}/assignments`,{method:'POST',body:b});await load();$('tamTeacher').value=b.teacher_id;renderTeacherAssignmentManager();alert('Subject and class assignment saved.');}catch(e){alert(e.message);}});safeOn('tamAssignClassTeacher','click',async()=>{try{const b={teacher_id:$('tamTeacher').value,class_id:$('tamClass').value,academic_year_id:$('tamYear').value,term_id:$('tamTerm').value};if(!b.teacher_id||!b.class_id||!b.academic_year_id)return alert('Select teacher, year and class first.');await api(`/api/people/${sid}/class-teachers`,{method:'POST',body:b});await load();$('tamTeacher').value=b.teacher_id;renderTeacherAssignmentManager();alert('Class Teacher assignment saved.');}catch(e){alert(e.message);}});}
-function wireAssignmentForms(){safeOn('assignForm','submit',async e=>{e.preventDefault();try{await api(`/api/people/${sid}/assignments`,{method:'POST',body:Object.fromEntries(new FormData(e.target))});e.target.reset();await load();alert('Subject teacher assignment saved.');}catch(x){alert(x.message);}});safeOn('classTeacherForm','submit',async e=>{e.preventDefault();try{await api(`/api/people/${sid}/class-teachers`,{method:'POST',body:Object.fromEntries(new FormData(e.target))});e.target.reset();await load();alert('Class teacher assignment saved.');}catch(x){alert(x.message);}});safeOn('teacherAccountForm','submit',async e=>{e.preventDefault();try{await api(`/api/people/${sid}/teacher-accounts`,{method:'POST',body:Object.fromEntries(new FormData(e.target))});alert('Teacher login created successfully.');}catch(x){alert(x.message);}});safeOn('assignmentClassFilter','change',renderAssignments);safeOn('assignmentTeacherFilter','change',renderAssignments);safeOn('assignmentSubjectFilter','change',renderAssignments);safeOn('assignmentSearch','input',renderAssignments);safeOn('leadershipForm','submit',async e=>{e.preventDefault();try{await api(`/api/people/${sid}/leadership`,{method:'POST',body:Object.fromEntries(new FormData(e.target))});e.target.reset();await load();alert('Leadership role assigned.');}catch(x){alert(x.message);}});}
+async function saveTeacherSubjectAssignment(body){
+ const url=`/api/people/${sid}/assignments`;
+ try{return await api(url,{method:'POST',body});}
+ catch(error){
+  if(!/\[HTTP 409\]/.test(error.message)||!confirm(`${error.message.split(' [HTTP ')[0]}\n\nReassign this subject to the selected teacher? Previous active assignment(s) will be retained as inactive history.`))throw error;
+  return api(url,{method:'POST',body:{...body,replace_existing:true}});
+ }
+}
+function renderTeacherAssignmentManager(){const tid=$('tamTeacher')?.value;if(!tid)return;const rows=(state.assignments||[]).filter(x=>String(x.teacher_id)===String(tid));$('tamSummary').textContent=`${rows.length} subject/class assignment${rows.length===1?'':'s'} found for the selected teacher. Reassigning an occupied subject requires confirmation and preserves the previous assignment as inactive history.`;$('tamAssignments').innerHTML=rows.map(x=>`<div class="item assignment-card"><span><b>${esc(x.subject_name||'Subject')}</b><br><span class="muted small">${esc(x.class_name||'Class')} ${esc(x.stream||'')} · ${esc(x.year_label||'')} · ${esc(x.term_name||'All terms')}</span></span><span class="pill">${esc(x.teacher_first_name||'')} ${esc(x.teacher_last_name||'')} · ${x.is_active===false?'INACTIVE':'ACTIVE'}</span></div>`).join('')||'<div class="notice">No subject assignments yet.</div>';}
+function wireTeacherAssignmentManager(){safeOn('tamTeacher','change',renderTeacherAssignmentManager);safeOn('tamYear','change',async()=>{await terms($('tamYear').value,$('tamTerm'),true,'All terms (recommended)');});safeOn('aYear','change',async()=>{await terms($('aYear').value,$('aTerm'),true,'All terms (recommended)');});safeOn('ctYear','change',async()=>{await terms($('ctYear').value,$('ctTerm'),true,'All terms (recommended)');});safeOn('tamAssignSubject','click',async()=>{try{const b={teacher_id:$('tamTeacher').value,subject_id:$('tamSubject').value,class_id:$('tamClass').value,academic_year_id:$('tamYear').value,term_id:$('tamTerm').value};if(!b.teacher_id||!b.subject_id||!b.class_id||!b.academic_year_id)return alert('Select teacher, year, class and subject first.');await saveTeacherSubjectAssignment(b);await load();$('tamTeacher').value=b.teacher_id;renderTeacherAssignmentManager();alert('Subject and class assignment saved.');}catch(e){alert(e.message);}});safeOn('tamAssignClassTeacher','click',async()=>{try{const b={teacher_id:$('tamTeacher').value,class_id:$('tamClass').value,academic_year_id:$('tamYear').value,term_id:$('tamTerm').value};if(!b.teacher_id||!b.class_id||!b.academic_year_id)return alert('Select teacher, year and class first.');await api(`/api/people/${sid}/class-teachers`,{method:'POST',body:b});await load();$('tamTeacher').value=b.teacher_id;renderTeacherAssignmentManager();alert('Class Teacher assignment saved.');}catch(e){alert(e.message);}});}
+function wireAssignmentForms(){safeOn('assignForm','submit',async e=>{e.preventDefault();try{await saveTeacherSubjectAssignment(Object.fromEntries(new FormData(e.target)));e.target.reset();await load();alert('Subject teacher assignment saved.');}catch(x){alert(x.message);}});safeOn('classTeacherForm','submit',async e=>{e.preventDefault();try{await api(`/api/people/${sid}/class-teachers`,{method:'POST',body:Object.fromEntries(new FormData(e.target))});e.target.reset();await load();alert('Class teacher assignment saved.');}catch(x){alert(x.message);}});safeOn('teacherAccountForm','submit',async e=>{e.preventDefault();try{await api(`/api/people/${sid}/teacher-accounts`,{method:'POST',body:Object.fromEntries(new FormData(e.target))});alert('Teacher login created successfully.');}catch(x){alert(x.message);}});safeOn('assignmentClassFilter','change',renderAssignments);safeOn('assignmentTeacherFilter','change',renderAssignments);safeOn('assignmentSubjectFilter','change',renderAssignments);safeOn('assignmentSearch','input',renderAssignments);safeOn('leadershipForm','submit',async e=>{e.preventDefault();try{await api(`/api/people/${sid}/leadership`,{method:'POST',body:Object.fromEntries(new FormData(e.target))});e.target.reset();await load();alert('Leadership role assigned.');}catch(x){alert(x.message);}});}
 async function loadAssessmentClassSubjects(){
- const y=$('asYear')?.value,t=$('asTerm')?.value,c=$('asClass')?.value,box=$('assessmentSubjects'); if(!box)return;
- if(!y||!t||!c){box.innerHTML='<div class="notice">Select academic year, term and class.</div>';return;}
- try{const rows=await api(`/api/assessments/${sid}/${y}/${t}/class/${c}/subjects`); box.innerHTML=rows.length?`<div class="notice"><b>${rows.length} subject(s) found.</b> All of these subjects will receive whichever assessments you select below.</div><div class="assessment-subject-list">${rows.map(x=>`<span class="pill">${esc(x.name)} · ${esc(x.code||'')}</span>`).join(' ')}</div>`:'<div class="notice">No subjects are assigned to this class for the selected academic year and term. Assign the class subjects first.</div>'; await loadConfiguredAssessments();
+ const y=$('asYear')?.value,t=$('asTerm')?.value,classIds=[...($('asClass')?.selectedOptions||[])].map(option=>String(option.value)).filter(Boolean),box=$('assessmentSubjects'); if(!box)return;
+ if(!y||!t||!classIds.length){box.innerHTML='<div class="notice">Select an academic year, term and one or more classes.</div>';return;}
+ try{
+  const grouped=await Promise.all(classIds.map(async classId=>({classId,rows:await api(`/api/assessments/${sid}/${y}/${t}/class/${classId}/subjects`)})));
+  box.innerHTML=grouped.map(group=>{const cls=state.classes.find(item=>String(item.id)===group.classId);return `<div class="assessment-class-subjects"><b>${esc(cls?`${cls.name} ${cls.stream||''}`:'Selected class')}</b><div class="notice">${group.rows.length} subject(s) will receive the selected assessments.</div><div class="assessment-subject-list">${group.rows.map(x=>`<span class="pill">${esc(x.name)} · ${esc(x.code||'')}</span>`).join(' ')||'<span class="muted small">No subjects assigned.</span>'}</div></div>`;}).join('');
+  await loadConfiguredAssessments();
  }catch(e){box.innerHTML=`<div class="notice">Unable to load class subjects: ${esc(e.message)}</div>`;}
 }
 function localDateTimeValue(iso){ if(!iso)return ''; const d=new Date(iso); if(Number.isNaN(d.getTime()))return ''; const pad=n=>String(n).padStart(2,'0'); return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`; }
@@ -632,8 +682,8 @@ function configuredAssessmentLabel(a){
  return ({OPENER:'Opener',MID_TERM:'Mid Term',END_TERM:'End Term'})[type]||String(a?.name||'Assessment').trim();
 }
 async function loadConfiguredAssessments(){
- const y=$('asYear')?.value,t=$('asTerm')?.value,c=$('asClass')?.value,box=$('assessmentList'); if(!box||!y||!t)return;
- try{const rows=await api(`/api/assessments/${sid}/${y}/${t}`); const filtered=c?rows.filter(x=>!x.class_id||String(x.class_id)===String(c)):rows;
+ const y=$('asYear')?.value,t=$('asTerm')?.value,classIds=[...($('asClass')?.selectedOptions||[])].map(option=>String(option.value)).filter(Boolean),box=$('assessmentList'); if(!box||!y||!t)return;
+ try{const rows=await api(`/api/assessments/${sid}/${y}/${t}`); const selected=new Set(classIds);const filtered=selected.size?rows.filter(x=>!x.class_id||selected.has(String(x.class_id))):rows;
  const groups=new Map();
  for(const a of filtered){
   const key=configuredAssessmentIdentity(a);
@@ -647,11 +697,11 @@ async function loadConfiguredAssessments(){
   const deadlines=[...new Set(items.map(a=>a.deadline_at?new Date(a.deadline_at).toISOString():''))];
   return {representative,items,subjects,maxima,statuses,deadlines};
  }).sort((a,b)=>configuredAssessmentLabel(a.representative).localeCompare(configuredAssessmentLabel(b.representative)));
- box.innerHTML=grouped.length?`<div class="table-wrap"><table><thead><tr><th>Class</th><th>Subjects combined</th><th>Assessment</th><th>Max mark</th><th>Status</th><th>Deadline</th><th>Action</th></tr></thead><tbody>${grouped.map(g=>{const x=g.representative,scopeClass=x.class_id||'',name=configuredAssessmentLabel(x),allDeadlines=g.deadlines.length===1;return `<tr><td>${esc(x.class_name||'Class-wide')}</td><td>${g.subjects.size?`${g.subjects.size} subject${g.subjects.size===1?'':'s'}`:'All subjects'}</td><td><b>${esc(name)}</b><br><span class="muted small">${esc(x.assessment_type||'')}</span></td><td>${g.maxima.length===1?esc(g.maxima[0]):'Varies by subject'}</td><td><span class="pill">${g.statuses.length===1?esc(g.statuses[0]):'Mixed'}</span></td><td><input class="admin-assessment-deadline" type="datetime-local" data-assessment-id="${esc(x.id)}" value="${localDateTimeValue(allDeadlines?g.deadlines[0]:'')}"></td><td><button class="btn secondary edit-configured-assessment" type="button" data-assessment-id="${esc(x.id)}" data-class-id="${esc(scopeClass)}" data-year-id="${esc(y)}" data-term-id="${esc(t)}" data-name="${esc(name)}" data-max="${esc(g.maxima.length===1?g.maxima[0]:x.max_mark)}" data-weight="${esc(x.weight||0)}">Edit</button> <button class="btn danger mini remove-configured-assessment" type="button" data-assessment-id="${esc(x.id)}" data-class-id="${esc(scopeClass)}" data-year-id="${esc(y)}" data-term-id="${esc(t)}">Remove</button></td></tr>`}).join('')}</tbody></table></div>`:'<div class="notice">No assessments have been configured for the selected class and term.</div>';
- if(c)await loadMeritConfiguration(y,t,c);else $('meritUnifiedMount').innerHTML='<div class="notice">Select a class to configure overall merit.</div>';
+ box.innerHTML=grouped.length?`<div class="table-wrap"><table><thead><tr><th>Class</th><th>Subjects combined</th><th>Assessment</th><th>Max mark</th><th>Status / marks entry</th><th>Deadline</th><th>Action</th></tr></thead><tbody>${grouped.map(g=>{const x=g.representative,scopeClass=x.class_id||'',name=configuredAssessmentLabel(x),allDeadlines=g.deadlines.length===1,status=g.statuses.length===1?g.statuses[0]:'MIXED',nextStatus=status==='OPEN'?'CLOSED':'OPEN';return `<tr><td>${esc(x.class_name||'Class-wide')}</td><td>${g.subjects.size?`${g.subjects.size} subject${g.subjects.size===1?'':'s'}`:'All subjects'}</td><td><b>${esc(name)}</b><br><span class="muted small">${esc(x.assessment_type||'')}</span></td><td>${g.maxima.length===1?esc(g.maxima[0]):'Varies by subject'}</td><td><span class="pill">${esc(status)}</span> <button class="btn secondary mini toggle-configured-assessment" type="button" data-assessment-id="${esc(x.id)}" data-class-id="${esc(scopeClass)}" data-year-id="${esc(y)}" data-term-id="${esc(t)}" data-status="${esc(status==='MIXED'?'CLOSED':status)}">${nextStatus==='OPEN'?'Activate':'Disable'}</button></td><td><input class="admin-assessment-deadline" type="datetime-local" data-assessment-id="${esc(x.id)}" value="${localDateTimeValue(allDeadlines?g.deadlines[0]:'')}"></td><td><button class="btn secondary edit-configured-assessment" type="button" data-assessment-id="${esc(x.id)}" data-class-id="${esc(scopeClass)}" data-year-id="${esc(y)}" data-term-id="${esc(t)}" data-name="${esc(name)}" data-max="${esc(g.maxima.length===1?g.maxima[0]:x.max_mark)}" data-weight="${esc(x.weight||0)}">Edit</button> <button class="btn danger mini remove-configured-assessment" type="button" data-assessment-id="${esc(x.id)}" data-class-id="${esc(scopeClass)}" data-year-id="${esc(y)}" data-term-id="${esc(t)}">Remove</button></td></tr>`}).join('')}</tbody></table></div>`:'<div class="notice">No assessments have been configured for the selected class and term.</div>';
+ if(classIds.length===1)await loadMeritConfiguration(y,t,classIds[0]);else $('meritUnifiedMount').innerHTML='<div class="notice">Select exactly one class to edit its overall merit configuration. Multi-class assessment setup remains available above.</div>';
  }catch(e){box.innerHTML=`<div class="notice">Unable to load configured assessments: ${esc(e.message)}</div>`;}
 }
-function assessmentDefinitionRow(kind='MAIN',name=''){const tr=document.createElement('tr');tr.className='assessment-definition';tr.innerHTML=`<td><select class="assessment-kind"><option value="MAIN">Main exam</option><option value="CAT">CAT</option></select></td><td><input class="assessment-name" maxlength="60" required></td><td><input class="assessment-max" type="number" min="0.01" step="0.01" value="100" required></td><td><button class="btn danger mini remove-assessment-definition" type="button">Remove</button></td>`;tr.querySelector('.assessment-kind').value=kind;tr.querySelector('.assessment-name').value=name;return tr;}
+function assessmentDefinitionRow(kind='MAIN',name=''){const tr=document.createElement('tr');tr.className='assessment-definition';tr.innerHTML=`<td><select class="assessment-kind"><option value="MAIN">Main exam</option><option value="CAT">CAT</option></select></td><td><input class="assessment-name" maxlength="60" required></td><td><input class="assessment-max" type="number" min="0.01" step="0.01" value="100" required></td><td><input class="assessment-enabled" type="checkbox" checked aria-label="Enable marks for this assessment now"></td><td><button class="btn danger mini remove-assessment-definition" type="button">Remove</button></td>`;tr.querySelector('.assessment-kind').value=kind;tr.querySelector('.assessment-name').value=name;return tr;}
 let meritSetupGroups=[];
 async function loadMeritConfiguration(yearId,termId,classId){
  const box=$('meritUnifiedMount');if(!box)return;
@@ -697,13 +747,13 @@ async function loadMeritConfiguration(yearId,termId,classId){
  }catch(e){box.innerHTML=`<div class="notice" role="alert">Unable to load overall merit settings: ${esc(e.message)}</div>`;}
 }
 async function createClassAssessments(){
- const y=$('asYear').value,t=$('asTerm').value,c=$('asClass').value;
- if(!y||!t||!c)return alert('Select academic year, term and class first.');
- const definitions=[...document.querySelectorAll('#assessmentDefinitionRows .assessment-definition')].map(row=>({kind:row.querySelector('.assessment-kind').value,name:row.querySelector('.assessment-name').value.trim(),max_mark:Number(row.querySelector('.assessment-max').value)}));
+ const y=$('asYear').value,t=$('asTerm').value,classIds=[...$('asClass').selectedOptions].map(option=>option.value).filter(Boolean);
+ if(!y||!t||!classIds.length)return alert('Select academic year, term and at least one class first.');
+ const definitions=[...document.querySelectorAll('#assessmentDefinitionRows .assessment-definition')].map(row=>({kind:row.querySelector('.assessment-kind').value,name:row.querySelector('.assessment-name').value.trim(),max_mark:Number(row.querySelector('.assessment-max').value),status:row.querySelector('.assessment-enabled').checked?'OPEN':'CLOSED'}));
  if(!definitions.length)return alert('Add at least one exam or CAT.');
  if(definitions.some(x=>!x.name||!Number.isFinite(x.max_mark)||x.max_mark<=0))return alert('Every exam or CAT needs a name and a maximum mark greater than zero.');
  const names=definitions.map(x=>x.name.toLocaleLowerCase());if(new Set(names).size!==names.length)return alert('Use a different name for each exam or CAT in this setup.');
- try{const r=await api(`/api/assessments/${sid}/${y}/${t}/class-bulk`,{method:'POST',body:{class_id:c,assessments:definitions}});$('assessmentBulkMsg').textContent=`${r.message} Created: ${r.created}; already existed: ${r.skipped}.`;await loadConfiguredAssessments();await loadControlAssessments();}catch(e){$('assessmentBulkMsg').textContent=e.message;}
+ try{const r=await api(`/api/assessments/${sid}/${y}/${t}/class-bulk`,{method:'POST',body:{class_ids:classIds,assessments:definitions}});$('assessmentBulkMsg').textContent=`${r.message} Created: ${r.created}; already existed: ${r.skipped}.`;await loadConfiguredAssessments();await loadControlAssessments();}catch(e){$('assessmentBulkMsg').textContent=e.message;}
 }
 document.addEventListener('click',async e=>{
  const edit=e.target.closest('.edit-configured-assessment');
@@ -718,6 +768,13 @@ document.addEventListener('click',async e=>{
    if(!confirm('Remove this combined assessment from the class and all its subjects? Removal is refused if any subject has recorded marks.'))return;
    const classQuery=rem.dataset.classId?`?class_id=${encodeURIComponent(rem.dataset.classId)}`:'';
    try{const result=await api(`/api/assessments/${sid}/${rem.dataset.yearId}/${rem.dataset.termId}/${rem.dataset.assessmentId}${classQuery}`,{method:'DELETE'});$('assessmentBulkMsg').textContent=`Combined assessment removed from ${result.removed_count||1} subject record(s).`;await loadConfiguredAssessments();await loadControlAssessments();}catch(x){alert(x.message);}
+   return;
+ }
+ const toggle=e.target.closest('.toggle-configured-assessment');
+ if(toggle){
+   const next=toggle.dataset.status==='OPEN'?'CLOSED':'OPEN';
+   if(!confirm(`${next==='OPEN'?'Activate':'Disable'} marks entry for this assessment in the selected class?`))return;
+   try{await api(`/api/assessments/${sid}/${toggle.dataset.yearId}/${toggle.dataset.termId}/${toggle.dataset.assessmentId}`,{method:'PATCH',body:{status:next,class_id:toggle.dataset.classId||undefined}});$('assessmentBulkMsg').textContent=`Marks entry ${next==='OPEN'?'activated':'disabled'} for this assessment.`;await loadConfiguredAssessments();await loadControlAssessments();}catch(x){alert(x.message);}
  }
 });
 function defaultGradingRows(){return [
@@ -825,7 +882,7 @@ async function openProtectedPdf(url,existingPopup=null){
 async function loadGradings(){const el=$('gradingList');if(!el)return;try{const r=await api(`/api/grading/${sid}/systems`);window.pmGradingSystems=r||[];el.innerHTML=(r||[]).map(x=>`<div class="item"><b>${esc(x.name)}</b> · ${esc(x.code)} <button type="button" class="btn secondary mini edit-grading" data-grading-id="${esc(x.id)}">Edit</button> <button type="button" class="btn secondary mini remove-grading" data-grading-id="${esc(x.id)}" style="color:#b91c1c;border-color:#b91c1c">Remove</button><br><span class="muted small">${esc(x.description||'')} · ${Array.isArray(x.bands)?x.bands.length:0} grading levels</span></div>`).join('')||'<div class="notice">No grading systems created yet.</div>';}catch(e){el.innerHTML=`<div class="notice">${esc(e.message)}</div>`;}}
 function initPromotion(){const fill=(id,arr,empty)=>opts($(id),arr,x=>`${x.name||x.class_name||x.year_label||''}${x.stream?' '+x.stream:''}`,empty);fill('promotionSourceYear',state.years,'Select source year…');fill('promotionDestinationYear',state.years,'Select destination year…');const sourceClasses=state.classes,destClasses=state.classes;fill('promotionSourceClass',sourceClasses,'Select source class…');fill('promotionDestinationClass',destClasses,'Select destination class…');const autoDestination=()=>{const sc=state.classes.find(x=>String(x.id)===String($('promotionSourceClass').value));if(!sc)return;const sourceLevel=state.classes.filter(x=>String(x.school_level_id)===String(sc.school_level_id));const levelRows=state.classes.map(x=>({id:x.school_level_id,name:x.level_name,sort:Number(x.sort_order||0)})).filter((x,i,a)=>a.findIndex(y=>String(y.id)===String(x.id))===i).sort((a,b)=>a.sort-b.sort);const idx=levelRows.findIndex(x=>String(x.id)===String(sc.school_level_id));const nextLevel=idx>=0?levelRows[idx+1]:null;let candidate=nextLevel?state.classes.filter(x=>String(x.school_level_id)===String(nextLevel.id)):[];if(sc.stream)candidate=candidate.filter(x=>String(x.stream||'').toLowerCase()===String(sc.stream||'').toLowerCase());if(!candidate.length&&nextLevel)candidate=state.classes.filter(x=>String(x.school_level_id)===String(nextLevel.id));if(candidate[0]){$('promotionDestinationClass').value=candidate[0].id;$('promotionStatus').textContent=`Suggested destination: ${candidate[0].name} ${candidate[0].stream||''}. You can change it before promoting.`;}};safeOn('promotionSourceYear','change',async()=>{const y=$('promotionSourceYear').value;if(!y)return;const next=state.years.find(x=>Number(x.year_label)===Number(state.years.find(z=>String(z.id)===String(y))?.year_label)+1);if(next)$('promotionDestinationYear').value=next.id;try{const r=await api(`/api/people/${sid}/enrollments/${y}`);state.promotionEnrollments=r;$('promotionStatus').textContent=`${r.length} learner(s) found in source year.`;$('promotionLearners').innerHTML='';autoDestination();}catch(e){$('promotionStatus').textContent=e.message;}});safeOn('promotionSourceClass','change',()=>{if(state.promotionEnrollments){const c=$('promotionSourceClass').value;const r=state.promotionEnrollments.filter(x=>String(x.class_id)===String(c));$('promotionStatus').textContent=`${r.length} learner(s) found in the selected source class.`;autoDestination();}});safeOn('loadPromotionLearners','click',async()=>{const y=$('promotionSourceYear').value,c=$('promotionSourceClass').value;if(!y||!c)return alert('Select source academic year and source class first.');try{const r=await api(`/api/people/${sid}/enrollments/${y}`);state.promotionEnrollments=r.filter(x=>String(x.class_id)===String(c));$('promotionLearners').innerHTML=state.promotionEnrollments.map((x,i)=>`<label class="item"><input type="checkbox" class="promotion-learner" value="${x.learner_id}" checked> ${i+1}. ${esc([x.first_name,x.middle_name,x.last_name].filter(Boolean).join(' '))} · ${esc(x.admission_no||'')}</label>`).join('')||'<div class="notice">No learners found.</div>';}catch(e){alert(e.message);}});safeOn('promoteSelected','click',async()=>{const ids=[...document.querySelectorAll('.promotion-learner:checked')].map(x=>x.value);const sy=$('promotionSourceYear').value,sc=$('promotionSourceClass').value,dy=$('promotionDestinationYear').value,dc=$('promotionDestinationClass').value;if(!ids.length||!sy||!sc||!dy||!dc)return alert('Select source/destination and at least one learner.');if(!confirm(`Promote ${ids.length} selected learner(s) to the destination class? Historical marks will remain in the source year.`))return;try{const r=await api(`/api/people/${sid}/promote`,{method:'POST',body:{learner_ids:ids,source_year_id:sy,source_class_id:sc,destination_year_id:dy,destination_class_id:dc}});$('promotionStatus').textContent=`Successfully promoted ${r.promoted} learner(s) into ${r.destination.class} ${r.destination.stream||''} for ${r.destination.year}.`;await load();}catch(e){alert(e.message);}});}
 
-function wireAllCore(){wireSignOut();wireNavigation();wirePeopleForms();wireAcademicForms();wireAssignmentForms();wireTeacherAssignmentManager();wireAssessmentForms();wireDynamicButtons();wireReportButtons();}
+function wireAllCore(){wireSignOut();wireNavigation();wirePeopleForms();wireAcademicForms();wireAssignmentForms();wireTeacherAssignmentManager();wireAssessmentForms();wireMeritPdfActions();wireDynamicButtons();wireReportButtons();}
 function markAssessmentKey(a){
  const type=String(a?.assessment_type||'').toUpperCase();
  const name=String(a?.name||'').trim().toLowerCase();
@@ -849,23 +906,13 @@ async function loadTeacherAssessmentChoices(){
  try{
    const raw=await api(`/api/assessments/${sid}/${y}/${t}`);
    const all=Array.isArray(raw)?raw:(Array.isArray(raw?.assessments)?raw.assessments:[]);
-   // Established Mark Entry flow starts with Assessment. Do not filter the
-   // configured assessments by assignment metadata here: older imported/configured
-   // assessments may be generic (class_id/subject_id NULL) while the teacher
-   // assignment is fully scoped. Class and Subject are resolved from the teacher's
-   // existing assignments after the assessment is selected.
+   // Closed assessments are hidden from entry selection so staff cannot
+   // accidentally enter marks in a period that administrators have disabled.
    state.markAssessments=all.filter(x=>{
      const type=String(x.assessment_type||'').toUpperCase();
-     return type==='OPENER'||type==='MID_TERM'||type==='END_TERM'||type==='CAT'||type==='CAT1'||type==='CAT2';
+     const active=String(x.status||'OPEN').toUpperCase()==='OPEN';
+     return active&&(type==='OPENER'||type==='MID_TERM'||type==='END_TERM'||type==='CAT'||type==='CAT1'||type==='CAT2');
    });
-
-   // If Opener exists for the selected term/year but assignment metadata is
-   // incomplete, still expose it so the teacher can select it first.
-   const hasOpener=state.markAssessments.some(x=>String(x.assessment_type||'').toUpperCase()==='OPENER');
-   if(!hasOpener){
-     const openers=all.filter(x=>String(x.assessment_type||'').toUpperCase()==='OPENER');
-     state.markAssessments.push(...openers);
-   }
    const unique=[];
    const seen=new Set();
    state.markAssessments.forEach(x=>{
@@ -1722,13 +1769,13 @@ async function renderCommunicationModule(){
  box.innerHTML=`
   <section class="analytics-panel cm-compose-panel" aria-label="Compose parent message">
    <div class="cm-panel-heading"><h3>Compose message</h3><span class="pill">School SMS</span></div>
-   <p class="muted small">Send a message to a class, learner or guardian. Results publishing is in Examination Control.</p>
-   <button class="btn secondary" id="cmManualSmsOpen" type="button" aria-controls="cmManualPhone">SEND SMS TO ANY NUMBER</button>
+   <p class="muted small">${isClassTeacher?'Send messages only to parents in your assigned class, or publish that class’s term results.':'Send a message to a class, learner or guardian. Results publishing is in Examination Control.'}</p>
+   ${isClassTeacher?'':'<button class="btn secondary" id="cmManualSmsOpen" type="button" aria-controls="cmManualPhone">SEND SMS TO ANY NUMBER</button>'}
    <p id="cmTermStatus" class="muted small" role="status" aria-live="polite"></p>
    <div class="cm-context-grid"><label>Academic year<select id="cmYear"></select></label><label>Term<select id="cmTerm"></select></label></div>
    <p id="cmParentStatus" class="muted small" role="status" aria-live="polite"></p>
    <div class="cm-recipient-grid">
-    <label>Recipient<select id="cmRecipient"><option value="class">All linked parents in class</option><option value="learner">Parents of one learner</option><option value="parent">One parent / guardian</option><option value="manual">Enter phone number manually</option></select></label>
+    <label>Recipient<select id="cmRecipient"><option value="class">All linked parents in class</option><option value="learner">Parents of one learner</option>${isClassTeacher?'':'<option value="parent">One parent / guardian</option><option value="manual">Enter phone number manually</option>'}</select></label>
     <label data-cm-target="class">Class<select id="cmMessageClass"></select></label>
     <label data-cm-target="learner" hidden>Learner<select id="cmLearner"></select></label>
     <label data-cm-target="parent" hidden>Parent<select id="cmParent"></select></label>
@@ -1736,7 +1783,7 @@ async function renderCommunicationModule(){
    </div>
    <label class="cm-consent-field" data-cm-target="manual" hidden><input id="cmManualConsent" type="checkbox"> I confirm this recipient has agreed to receive SMS messages.</label>
    <label class="cm-message-field">Message<textarea id="cmMessage" rows="4" placeholder="Type your school message…"></textarea></label>
-   <div class="actions"><button class="btn primary" id="cmSend" type="button">SEND SMS</button></div>
+   <div class="actions"><button class="btn primary" id="cmSend" type="button">SEND SMS</button>${isClassTeacher?'<button class="btn secondary" id="cmPublishResults" type="button">PUBLISH CLASS RESULTS TO PARENTS</button>':''}</div>
    <div id="cmSendMsg" class="notice" role="status" aria-live="polite"></div>
   </section>
   <section class="analytics-panel cm-history-panel" aria-label="Recent communication history">
@@ -1744,10 +1791,25 @@ async function renderCommunicationModule(){
    <div id="cmHistoryStatus" class="muted small" role="status" aria-live="polite"></div>
    <div id="cmHistory" aria-live="polite">Loading…</div>
   </section>`;
- opts($('cmYear'),state.years,x=>x.year_label,'Select academic year');
- opts($('cmMessageClass'),state.classes,x=>`${x.name} ${x.stream||''}`,'Select class');
+ const classTeacherAssignments=isClassTeacher?(state.classTeacherAssignments||[]):[];
+ const messageYears=isClassTeacher
+  ?[...new Map(classTeacherAssignments.map(x=>[String(x.academic_year_id),{id:x.academic_year_id,year_label:x.year_label}])).values()]
+  :state.years;
+ opts($('cmYear'),messageYears,x=>x.year_label,'Select academic year');
+ const loadMessageClasses=()=>{
+  const yearId=String($('cmYear').value||''),previous=String($('cmMessageClass').value||'');
+  const classes=isClassTeacher
+   ?classTeacherAssignments.filter(x=>String(x.academic_year_id)===yearId).map(x=>({id:x.class_id,name:x.class_name,stream:x.stream}))
+   :state.classes;
+  const unique=[...new Map(classes.map(x=>[String(x.id),x])).values()];
+  opts($('cmMessageClass'),unique,x=>`${x.name} ${x.stream||''}`,'Select class');
+  if(previous&&unique.some(x=>String(x.id)===previous))$('cmMessageClass').value=previous;
+  else if(unique.length===1)$('cmMessageClass').value=unique[0].id;
+ };
+ loadMessageClasses();
  opts($('cmLearner'),[],x=>`${x.first_name||''} ${x.last_name||''}`,'Select learner');
- if(state.years.length)$('cmYear').value=state.academicPeriod?.yearId||state.years[0].id;
+ if(messageYears.length)$('cmYear').value=(messageYears.some(x=>String(x.id)===String(state.academicPeriod?.yearId))?state.academicPeriod?.yearId:messageYears[0].id);
+ loadMessageClasses();
 
  const loadTerms=async()=>{
   const yearId=$('cmYear').value;
@@ -1761,6 +1823,7 @@ async function renderCommunicationModule(){
   }
  };
  const loadParents=async()=>{
+  if(!isAdmin)return;
   try{
    const parents=await api(`/api/communications/${sid}/parents`);
    opts($('cmParent'),parents,x=>`${x.first_name||''} ${x.last_name||''} · ${x.phone||'No phone'} · ${x.sms_enabled?'SMS ON':'SMS OFF'} · ${x.communication_consent?'Consent ON':'Consent OFF'}`,'Select parent / guardian');
@@ -1777,7 +1840,8 @@ async function renderCommunicationModule(){
    const learners=await api(`/api/reports/${sid}/class/${classId}/${yearId}/${termId}/learners`);
    opts($('cmLearner'),learners,x=>`${x.first_name||''} ${x.last_name||''} · ${x.admission_no||''}`,'Select learner');
   }catch(e){
-   opts($('cmLearner'),state.learners.filter(x=>String(x.class_id)===String(classId)),x=>`${x.first_name||''} ${x.last_name||''} · ${x.admission_no||''}`,'Select learner');
+   if(isClassTeacher)opts($('cmLearner'),[],()=>{},'Unable to load assigned learners');
+   else opts($('cmLearner'),state.learners.filter(x=>String(x.class_id)===String(classId)),x=>`${x.first_name||''} ${x.last_name||''} · ${x.admission_no||''}`,'Select learner');
   }
  };
  const loadHistory=async()=>{
@@ -1800,9 +1864,9 @@ async function renderCommunicationModule(){
   if(recipient==='learner')await loadClassLearners();
   if(recipient==='parent')await loadParents();
  };
- $('cmYear').onchange=async()=>{await loadTerms();await loadClassLearners();};
+ $('cmYear').onchange=async()=>{await loadTerms();loadMessageClasses();await loadClassLearners();};
  $('cmMessageClass').onchange=loadClassLearners;
- $('cmManualSmsOpen').onclick=async()=>{
+ if($('cmManualSmsOpen'))$('cmManualSmsOpen').onclick=async()=>{
   $('cmRecipient').value='manual';
   await updateRecipientFields();
   $('cmManualPhone').focus();
@@ -1824,9 +1888,9 @@ async function renderCommunicationModule(){
  $('cmSend').onclick=async()=>{
   const recipient=$('cmRecipient').value,message=$('cmMessage').value.trim(),button=$('cmSend'),status=$('cmSendMsg');
   if(!message)return alert('Enter a message.');
-  const body={message,message_type:'SCHOOL_MESSAGE'};
+  const body={message,message_type:'SCHOOL_MESSAGE',academic_year_id:$('cmYear').value,term_id:$('cmTerm').value};
   if(recipient==='class'){if(!$('cmMessageClass').value)return alert('Select a class.');body.class_id=$('cmMessageClass').value;}
-  else if(recipient==='learner'){if(!$('cmLearner').value)return alert('Select a learner.');body.learner_id=$('cmLearner').value;}
+  else if(recipient==='learner'){if(!$('cmMessageClass').value||!$('cmLearner').value)return alert('Select a class and learner.');body.class_id=$('cmMessageClass').value;body.learner_id=$('cmLearner').value;}
   else if(recipient==='parent'){if(!$('cmParent').value)return alert('Select a parent / guardian.');body.parent_guardian_ids=[$('cmParent').value];}
   else{
    if(!$('cmManualPhone').value.trim())return alert('Enter a phone number.');
@@ -1842,6 +1906,18 @@ async function renderCommunicationModule(){
    if(recipient==='manual'){$('cmManualPhone').value='';$('cmManualConsent').checked=false;}
    await loadHistory();
   }catch(e){status.textContent=e.message;}
+  finally{setBusy(button,false);}
+ };
+ if($('cmPublishResults'))$('cmPublishResults').onclick=async()=>{
+  const yearId=$('cmYear').value,termId=$('cmTerm').value,classId=$('cmMessageClass').value;
+  if(!yearId||!termId||!classId)return alert('Select the assigned class, academic year and term first.');
+  if(!confirm('Publish this class’s term results to eligible parent/guardian phone numbers? Duplicate notifications will be skipped.'))return;
+  const button=$('cmPublishResults'),status=$('cmSendMsg');setBusy(button,true,'Publishing…');status.textContent='Preparing class results and sending parent notifications…';
+  try{
+   const result=await api(`/api/communications/${sid}/publish-class-results`,{method:'POST',body:{academic_year_id:yearId,term_id:termId,class_id:classId}});
+   status.textContent=`Results processed for ${result.learners||0} learners: ${result.sent||0} sent, ${result.queued||0} queued, ${result.skipped||0} skipped, ${result.failed||0} failed.`;
+   await loadHistory();
+  }catch(error){status.textContent=error.message;}
   finally{setBusy(button,false);}
  };
  $('cmRecipient').onchange=updateRecipientFields;
