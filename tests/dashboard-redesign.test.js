@@ -43,6 +43,12 @@ test('opening modules jumps to the complete workspace without smooth-scroll dela
   assert.doesNotMatch(dashboard,/if\(n===28\)\{\s*requestAnimationFrame\(\(\)=>panel\?\.scrollIntoView\(\{behavior:'smooth'/);
 });
 
+test('mark entry and focused modules provide clear back navigation',()=>{
+  assert.match(dashboard,/id="teacherMarkingBack"[^>]*>← Back to Assessment Control Centre/);
+  assert.match(dashboardLogic,/safeOn\('teacherMarkingBack','click'/);
+  assert.match(dashboardLogic,/close\.textContent='← Back to dashboard'/);
+});
+
 test('dashboard loads the instant academic period and opens modules as full-screen workspaces',()=>{
   const modernStyles=fs.readFileSync(path.join(__dirname,'../public/css/zelimu-dashboard-modern.css'),'utf8');
   assert.match(dashboard,/\/js\/zelimu-instant-period\.js\?v=20261208-period2/);
