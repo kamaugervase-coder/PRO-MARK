@@ -235,7 +235,7 @@ router.post('/:schoolId/teacher-accounts',schoolBoundary,roles('SCHOOL_ADMIN','A
   const password=String(b.password||'');
   const allowed=new Set(['TEACHER','CLASS_TEACHER','SENIOR_TEACHER','HEADTEACHER','DEPUTY_HEADTEACHER']);
 
-  if(!b.teacher_id||!email||!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email)||password.length<10)
+  if(!b.teacher_id||!email||!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)||password.length<10)
     return res.status(400).json({error:'Select a teacher, enter a valid email and a password of at least 10 characters.'});
 
   const c=await db.pool.connect();
