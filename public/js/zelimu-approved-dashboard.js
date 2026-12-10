@@ -308,6 +308,25 @@ function make(){
    localStorage.removeItem('token');localStorage.removeItem('user');
    location.replace('/login.html');
   });
+  (async()=>{try{
+   const u=(()=>{try{return JSON.parse(localStorage.getItem('user')||'{}')}catch{return {}}})();
+   const sid=u.school_id||new URLSearchParams(location.search).get('school_id');
+   const has=el=>[...(el?.options||[])].some(o=>o.value);
+   if(!sid||!yearSelect||has(yearSelect))return;
+   const h={Authorization:'Bearer '+(localStorage.getItem('token')||'')};
+   const get=async url=>{const r=await fetch(url,{headers:h});if(!r.ok)throw new Error(r.status);return r.json();};
+   const list=(r,k)=>Array.isArray(r)?r:(Array.isArray(r?.[k])?r[k]:[]);
+   const years=list(await get(`/api/school/${sid}/academic-years`),'years');
+   if(!years.length||has(yearSelect))return;
+   const cur=years.find(y=>y.is_active||y.is_current)||years[0];
+   yearSelect.replaceChildren(...years.map(y=>new Option(y.year_label||y.name||String(y.id),y.id,false,y===cur)));
+   if(!termSelect||has(termSelect))return;
+   const terms=list(await get(`/api/school/${sid}/terms/${cur.id}`),'terms');
+   if(!terms.length||has(termSelect))return;
+   const ct=terms.find(t=>t.is_active||t.is_current)||terms[0];
+   termSelect.replaceChildren(...terms.map(t=>new Option(t.name||`Term ${t.term_no||''}`,t.id,false,t===ct)));
+   termSelect.disabled=false;
+  }catch(e){console.warn('Quick period load:',e.message);}})();
   refresh();
   window.addEventListener('zelimu:dashboard-data-loaded',refresh);
   const legacyBridge=$('zelimuLegacyBridge');
