@@ -189,10 +189,16 @@ router.post('/:schoolId/:yearId/:termId/class-bulk',schoolBoundary,roles('SCHOOL
       const name=String(item?.name||'').trim();
       const kind=String(item?.kind||'MAIN').trim().toUpperCase();
       const max=Number(item?.max_mark);
+      const weight=Number(item?.weight);
+      const include=item?.include_in_final!==false&&String(item?.include_in_final)!=='false';
       const key=name.toLocaleLowerCase();
       if(!name||name.length>60)throw Object.assign(new Error(`Exam ${index+1} must have a name of 1–60 characters.`),{status:400});
       if(!['MAIN','CAT'].includes(kind))throw Object.assign(new Error(`Invalid kind for ${name}.`),{status:400});
       if(!Number.isFinite(max)||max<=0||max>10000)throw Object.assign(new Error(`Maximum mark for ${name} must be greater than 0 and no more than 10000.`),{status:400});
+      if(item?.weight===undefined||item?.weight===null||String(item?.weight).trim()===''||!Number.isFinite(weight)||weight<0||weight>100)
+        throw Object.assign(new Error(`Weight for ${name} must be between 0 and 100%.`),{status:400});
+      if(include&&weight===0)
+        throw Object.assign(new Error(`${name} cannot be included in the final result with a 0% weight.`),{status:400});
       if(seenNames.has(key))throw Object.assign(new Error(`Exam/CAT names must be unique in this setup: ${name}.`),{status:400});
       seenNames.add(key);
       const canonical=key.replace(/[-_]+/g,' ').replace(/\s+/g,' ');
@@ -203,8 +209,11 @@ router.post('/:schoolId/:yearId/:termId/class-bulk',schoolBoundary,roles('SCHOOL
       }[canonical]||'CUSTOM');
       const status=String(item?.status|| (item?.enabled===false?'CLOSED':'OPEN')).toUpperCase();
       if(!['OPEN','CLOSED'].includes(status))throw Object.assign(new Error(`Invalid marks-entry status for ${name}.`),{status:400});
-      return {name,kind,type,max,order:(index+1)*10,status};
+      return {name,kind,type,max,weight,include,order:(index+1)*10,status};
     });
+    const includedTotal=normalized.filter(definition=>definition.include).reduce((sum,definition)=>sum+definition.weight,0);
+    if(Math.abs(includedTotal-100)>0.000001)
+      throw Object.assign(new Error(`Included assessment weights must total exactly 100%. Current total: ${includedTotal.toFixed(2)}%.`),{status:400});
     const classSubjects=[];
     for(const classId of classIds){
       let subjects=(await db.query(`
@@ -240,11 +249,11 @@ router.post('/:schoolId/:yearId/:termId/class-bulk',schoolBoundary,roles('SCHOOL
                 school_id,academic_year_id,term_id,name,assessment_type,max_mark,weight,
                 include_in_final,combine_group,assessment_order,status,class_id,subject_id,
                 cat_enabled,final_conversion_weight
-              ) VALUES($1,$2,$3,$4,$5,$6,0,$7,$8,$9,$10,$11,$12,$13,0)
+              ) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
               RETURNING *`,
             [sid,req.params.yearId,req.params.termId,definition.name,definition.type,definition.max,
-             definition.kind!=='CAT',definition.kind==='CAT'?'CATS':null,definition.order,definition.status,
-             classId,subject.id,definition.kind==='CAT']);
+             definition.weight,definition.include,definition.kind==='CAT'?'CATS':null,definition.order,definition.status,
+             classId,subject.id,definition.kind==='CAT',definition.weight]);
             created.push(q.rows[0]);
           }
         }

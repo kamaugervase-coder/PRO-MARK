@@ -20,8 +20,11 @@ const {
   storeSnapshotAsset, loadSnapshotAssetBuffers, resolveRenderImage
 } = require('../services/snapshot-assets');
 const {
-  validateCertificateDraft, validateIdCardOptions, assertCertificateTransition
+  validateCertificateDraft, validateIdCardOptions, idCardVerificationStatus,
+  resolveIdCardMutation, officialMeritScore, assertCertificateTransition
 } = require('../services/school-certificates');
+const { buildTermReport } = require('../services/report-engine');
+const { buildMerit } = require('../services/results-engine');
 
 const router = express.Router();
 const VIEW = ['SCHOOL_ADMIN', 'ADMIN', 'HEADTEACHER', 'DEPUTY_HEADTEACHER', 'SENIOR_TEACHER'];
@@ -183,7 +186,7 @@ async function buildHolderCardSnapshot(client, schoolId, holder, cardType, optio
   };
 }
 
-async function issueOrReprintIdCard(req, holder, cardType, template, academicYearId, replaceActive = false, clientOverride = null, replaceReason = null, options = {}) {
+async function issueOrReprintIdCard(req, holder, cardType, template, academicYearId, replaceActive = false, clientOverride = null, replaceReason = null, options = {}, rejectActive = false) {
   const sid = req.params.schoolId;
   const client = clientOverride || await db.pool.connect();
   const ownsClient = !clientOverride;
@@ -196,7 +199,11 @@ async function issueOrReprintIdCard(req, holder, cardType, template, academicYea
       [sid, holder.id]
     );
     let card, token, action, previousCardId = null, cardSnapshot;
-    if (active.rowCount && !replaceActive) {
+    const operation = replaceActive ? 'REPLACE' : rejectActive ? 'ISSUE' : active.rowCount ? 'REPRINT' : 'ISSUE';
+    resolveIdCardMutation(active.rows[0] || null, {
+      template_id: template, valid_from: options.valid_from, valid_until: options.valid_until
+    }, operation);
+    if (operation === 'REPRINT') {
       card = active.rows[0];
       token = decryptDocumentToken(card.verification_token_ciphertext);
       cardSnapshot = card.snapshot;
@@ -251,6 +258,75 @@ async function issueOrReprintIdCard(req, holder, cardType, template, academicYea
   } finally {
     if (ownsClient) client.release();
   }
+}
+
+async function recordIdCardReprint(req, holderId, cardType) {
+  const holderCol = cardType === 'STAFF' ? 'teacher_id' : 'learner_id';
+  const client = await db.pool.connect();
+  try {
+    await client.query('BEGIN');
+    const card = (await client.query(
+      `SELECT id, card_reference, template_id, valid_from, valid_until
+       FROM school_learner_cards
+       WHERE school_id=$1 AND ${holderCol}=$2 AND status='ACTIVE'
+       ORDER BY issued_at DESC LIMIT 1 FOR UPDATE`,
+      [req.params.schoolId, holderId]
+    )).rows[0];
+    if (!card) throw Object.assign(new Error('No active ID card is available to reprint.'), { status: 404 });
+    await client.query(
+      `INSERT INTO audit_log(school_id,user_id,action,entity_type,entity_id,details)
+       VALUES($1,$2,$3,'school_learner_card',$4,$5::jsonb)`,
+      [
+        req.params.schoolId, req.user.user_id,
+        cardType === 'STAFF' ? 'STAFF_ID_CARD_REPRINTED' : 'LEARNER_ID_CARD_REPRINTED',
+        card.id,
+        JSON.stringify({ card_reference: card.card_reference, card_type: cardType, holder_id: holderId })
+      ]
+    );
+    await client.query('COMMIT');
+    return card;
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw error;
+  } finally { client.release(); }
+}
+
+async function loadIdCardActionContext(req, cardType) {
+  const holderId = cardType === 'STAFF' ? req.params.teacherId : req.params.learnerId;
+  if (!uuid.test(String(holderId || ''))) {
+    throw Object.assign(new Error(cardType === 'STAFF' ? 'Invalid staff ID.' : 'Invalid learner ID.'), { status: 400 });
+  }
+  const template = documentTemplate(req.body?.template_id, 'ID_CARD');
+  if (!template) throw Object.assign(new Error('Select a supported ID card design.'), { status: 400 });
+  const academicYearId = req.body?.academic_year_id || null;
+  if (academicYearId && !uuid.test(academicYearId)) throw Object.assign(new Error('Invalid academic year.'), { status: 400 });
+  const cardOptions = validateIdCardOptions(req.body || {});
+  let yearLabel = null;
+  if (academicYearId) {
+    yearLabel = (await db.query(
+      'SELECT year_label FROM academic_years WHERE school_id=$1 AND id=$2',
+      [req.params.schoolId, academicYearId]
+    )).rows[0]?.year_label;
+    if (!yearLabel) throw Object.assign(new Error('Academic year does not belong to this school.'), { status: 400 });
+  }
+  const holder = cardType === 'STAFF'
+    ? await loadStaffForCard(req.params.schoolId, holderId, yearLabel)
+    : await loadLearnerForCard(req.params.schoolId, holderId, academicYearId, yearLabel);
+  if (!holder) throw Object.assign(new Error(`Active ${cardType === 'STAFF' ? 'staff member' : 'learner'} not found in this school.`), { status: 404 });
+  return { holderId, holder, template, academicYearId, cardOptions };
+}
+
+async function createIdCard(req, cardType, replace = false) {
+  const { holder, template, academicYearId, cardOptions } = await loadIdCardActionContext(req, cardType);
+  const reason = replace ? clean(req.body?.reason, 500) : null;
+  if (replace && reason.length < 4) {
+    throw Object.assign(new Error('Enter a replacement reason of at least four characters.'), { status: 400 });
+  }
+  const result = await issueOrReprintIdCard(
+    req, holder, cardType, template, academicYearId, replace,
+    null, reason, cardOptions, !replace
+  );
+  return { id: result.card.id, card_reference: result.card.card_reference, status: result.card.status };
 }
 
 async function loadSchoolCardExtras(schoolId) {
@@ -848,19 +924,21 @@ router.get('/verify-id', async (req, res) => {
     const record = (await db.query(`
       SELECT c.card_reference, c.card_type, c.status, c.valid_from, c.valid_until,
         c.issued_at, c.revocation_reason, c.snapshot, s.name school_name,
-        (c.valid_until IS NOT NULL AND c.valid_until < CURRENT_DATE) AS is_expired
+        (c.valid_until IS NOT NULL AND c.valid_until < CURRENT_DATE) AS is_expired,
+        (c.valid_from IS NOT NULL AND c.valid_from > CURRENT_DATE) AS is_not_yet_valid
       FROM school_learner_cards c
       JOIN schools s ON s.id = c.school_id
       WHERE c.verification_token_hash = $1
     `, [documentTokenHash(token)])).rows[0];
     if (!record) return res.json({ valid: false, status: 'INVALID' });
     const snap = record.snapshot || {};
-    const effectiveStatus = (record.status === 'ACTIVE' && record.is_expired) ? 'EXPIRED' : record.status;
+    const effectiveStatus = idCardVerificationStatus(record);
     const holderName = [snap.first_name, snap.middle_name, snap.last_name].filter(Boolean).join(' ') || null;
     res.json({
       valid: effectiveStatus === 'ACTIVE',
       status: effectiveStatus,
       is_expired: Boolean(record.is_expired),
+      is_not_yet_valid: Boolean(record.is_not_yet_valid),
       card_reference: record.card_reference,
       school_name: record.school_name,
       card: {
@@ -1040,6 +1118,68 @@ router.get('/:schoolId/academic-certificates', schoolBoundary, roles(...VIEW), a
   }
 });
 
+router.get('/:schoolId/document-register', schoolBoundary, roles(...VIEW), async (req, res) => {
+  try {
+    const sid = req.params.schoolId;
+    const [cards, certificates, leaving] = await Promise.all([
+      db.query(`
+        SELECT c.id,c.card_reference reference,c.card_type,
+          COALESCE(concat_ws(' ',l.first_name,l.middle_name,l.last_name),
+                   concat_ws(' ',th.first_name,th.last_name),'Unknown person') person,
+          c.status,c.issued_at,c.template_id,c.valid_from,c.valid_until,
+          c.learner_id,c.teacher_id
+        FROM school_learner_cards c
+        LEFT JOIN learners l ON l.id=c.learner_id AND l.school_id=c.school_id
+        LEFT JOIN teachers th ON th.id=c.teacher_id AND th.school_id=c.school_id
+        WHERE c.school_id=$1
+        ORDER BY c.issued_at DESC LIMIT 500`, [sid]),
+      db.query(`
+        SELECT c.id,c.certificate_no reference,'ACADEMIC_CERTIFICATE' document_type,
+          concat_ws(' ',l.first_name,l.middle_name,l.last_name) person,
+          c.status,c.issued_at,c.issued_on,c.learner_id
+        FROM school_academic_certificates c
+        JOIN learners l ON l.id=c.learner_id AND l.school_id=c.school_id
+        WHERE c.school_id=$1
+        ORDER BY c.created_at DESC LIMIT 500`, [sid]),
+      db.query(`
+        SELECT r.id,r.data->>'certificate_number' reference,'SCHOOL_LEAVING_CERTIFICATE' document_type,
+          concat_ws(' ',l.first_name,l.middle_name,l.last_name) person,
+          'ISSUED' status,r.created_at issued_at
+        FROM school_module_records r
+        JOIN learners l ON l.id=(r.data->>'learner_id')::uuid AND l.school_id=r.school_id
+        WHERE r.school_id=$1 AND r.record_type='leaving_certificate'
+        ORDER BY r.created_at DESC LIMIT 250`, [sid])
+    ]);
+    const rows = [
+      ...cards.rows.map(card => ({
+        id: card.id, reference: card.reference, document_type: `${card.card_type}_ID_CARD`,
+        person: card.person, status: idCardVerificationStatus(card),
+        issued_at: card.issued_at, valid_from: card.valid_from, valid_until: card.valid_until,
+        pdf_url: card.learner_id
+          ? `/api/school-certificates/${sid}/learners/${card.learner_id}/id-card.pdf?card_id=${card.id}`
+          : `/api/school-certificates/${sid}/staff/${card.teacher_id}/id-card.pdf?card_id=${card.id}`
+      })),
+      ...certificates.rows.map(certificate => ({
+        id: certificate.id, reference: certificate.reference,
+        document_type: certificate.document_type, person: certificate.person,
+        status: certificate.status, issued_at: certificate.issued_at || certificate.issued_on,
+        pdf_url: `/api/school-certificates/${sid}/academic-certificates/${certificate.id}/pdf`
+      })),
+      ...leaving.rows.map(certificate => ({
+        id: certificate.id, reference: certificate.reference,
+        document_type: certificate.document_type, person: certificate.person,
+        status: certificate.status, issued_at: certificate.issued_at,
+        pdf_url: `/api/school-documents/${sid}/leaving-certificates/${certificate.id}/pdf`
+      }))
+    ];
+    rows.sort((a, b) => new Date(b.issued_at || 0) - new Date(a.issued_at || 0));
+    res.json(rows.slice(0, 1000));
+  } catch (error) {
+    console.error('Load unified document register failed:', error);
+    res.status(500).json({ error: 'Unable to load the document issuance register.' });
+  }
+});
+
 router.post('/:schoolId/academic-certificates', schoolBoundary, roles(...WRITE), async (req, res) => {
   const sid = req.params.schoolId;
   let input;
@@ -1093,51 +1233,158 @@ router.post('/:schoolId/academic-certificates/bulk-from-merit', schoolBoundary, 
   const sid = req.params.schoolId, b = req.body || {};
   const classId = b.class_id, yearId = b.academic_year_id, termId = b.term_id;
   const subjectId = b.subject_id || null, assessmentId = b.assessment_id || null;
-  const topN = Math.min(Math.max(Number(b.top_n || 3), 1), 20);
+  const requestedTopN = Number(b.top_n || 3);
+  if (!Number.isFinite(requestedTopN)) return res.status(400).json({ error: 'Choose between 1 and 20 merit recipients.' });
+  const topN = Math.min(Math.max(Math.floor(requestedTopN), 1), 20);
   if (!uuid.test(String(classId || '')) || !uuid.test(String(yearId || '')) || !uuid.test(String(termId || ''))) {
     return res.status(400).json({ error: 'Select valid academic year, term, and class.' });
   }
-  const client = await db.pool.connect();
   try {
-    const q = await client.query(`
-      SELECT m.learner_id, l.first_name, l.last_name,
-        ROUND(AVG(CASE WHEN a.max_mark > 0 THEN (m.mark / a.max_mark) * 100 END)::numeric, 2) AS avg_score
-      FROM marks m
-      JOIN assessments a ON a.id = m.assessment_id AND a.school_id = m.school_id
-      JOIN learners l ON l.id = m.learner_id AND l.school_id = m.school_id
-      LEFT JOIN learner_enrollments le ON le.school_id = m.school_id AND le.learner_id = l.id AND le.academic_year_id = m.academic_year_id
-      WHERE m.school_id = $1 AND m.academic_year_id = $2 AND m.term_id = $3
-        AND COALESCE(le.class_id, l.class_id) = $4 AND ($5::uuid IS NULL OR m.subject_id = $5)
-        AND ($6::uuid IS NULL OR m.assessment_id = $6) AND m.mark IS NOT NULL
-      GROUP BY m.learner_id, l.first_name, l.last_name
-      ORDER BY avg_score DESC NULLS LAST, l.last_name, l.first_name LIMIT $7`,
-    [sid, yearId, termId, classId, subjectId, assessmentId, topN]);
-    if (!q.rows.length) return res.status(404).json({ error: 'No entered marks found for that selection.' });
-    const category = subjectId ? 'SUBJECT_PERFORMANCE' : 'ACADEMIC_ACHIEVEMENT';
-    const title = clean(b.title, 120) || (subjectId ? 'Subject Champion Certificate' : 'Certificate of Academic Excellence');
-    const subjectName = subjectId ? (await client.query('SELECT name FROM subjects WHERE school_id = $1 AND id = $2', [sid, subjectId])).rows[0]?.name : null;
-    await client.query('BEGIN');
-    const created = [];
-    for (let i = 0; i < q.rows.length; i++) {
-      const r = q.rows[i], rank = i + 1;
-      const number = `ZAC-${new Date().getUTCFullYear()}-${crypto.randomBytes(12).toString('hex').toUpperCase()}`;
-      const statement = clean(b.achievement_statement, 1000) || `Achieved Position #${rank} with an average score of ${r.avg_score}%${subjectName ? ` in ${subjectName}` : ''}.`;
-      const inserted = (await client.query(`
-        INSERT INTO school_academic_certificates
-          (school_id, learner_id, academic_year_id, term_id, assessment_id, subject_id,
-           certificate_no, category, title, achievement_statement, subject_or_activity, achievement_date, metadata, created_by)
-        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,CURRENT_DATE,$12::jsonb,$13)
-        RETURNING id, certificate_no, learner_id, title, category, status`,
-      [sid, r.learner_id, yearId, termId, assessmentId, subjectId, number, category, title, statement, subjectName || null, JSON.stringify({ merit_score: Number(r.avg_score), rank }), req.user.user_id])).rows[0];
-      created.push(inserted);
+    const [classRow, termRow, subjectRow, assessmentRow] = await Promise.all([
+      db.query('SELECT id FROM classes WHERE school_id=$1 AND id=$2', [sid, classId]),
+      db.query('SELECT id FROM terms WHERE school_id=$1 AND id=$2 AND academic_year_id=$3', [sid, termId, yearId]),
+      subjectId ? db.query('SELECT id,name FROM subjects WHERE school_id=$1 AND id=$2', [sid, subjectId]) : Promise.resolve({ rows: [] }),
+      assessmentId ? db.query(
+        'SELECT id,subject_id FROM assessments WHERE school_id=$1 AND id=$2 AND academic_year_id=$3 AND term_id=$4',
+        [sid, assessmentId, yearId, termId]
+      ) : Promise.resolve({ rows: [] })
+    ]);
+    if (!classRow.rowCount || !termRow.rowCount) {
+      return res.status(400).json({ error: 'The selected class, academic year and term must belong to this school.' });
     }
-    await client.query('COMMIT');
-    res.status(201).json({ created_count: created.length, certificates: created });
+    if (subjectId && !subjectRow.rowCount) return res.status(400).json({ error: 'Selected subject does not belong to this school.' });
+    if (assessmentId && !assessmentRow.rowCount) return res.status(400).json({ error: 'Selected assessment does not belong to this school, year and term.' });
+    const meritSubjectId = subjectId || assessmentRow.rows[0]?.subject_id || null;
+    if (subjectId && assessmentRow.rows[0]?.subject_id &&
+        String(subjectId) !== String(assessmentRow.rows[0].subject_id)) {
+      return res.status(400).json({ error: 'Selected assessment does not belong to the selected subject.' });
+    }
+    const meritSubject = subjectRow.rows[0] || (meritSubjectId
+      ? (await db.query('SELECT id,name FROM subjects WHERE school_id=$1 AND id=$2', [sid, meritSubjectId])).rows[0]
+      : null);
+    if (meritSubjectId && !meritSubject) return res.status(400).json({ error: 'Assessment subject does not belong to this school.' });
+    const category = meritSubjectId ? 'SUBJECT_PERFORMANCE' : 'ACADEMIC_ACHIEVEMENT';
+    const title = clean(b.title, 120) || (meritSubjectId ? 'Subject Champion Certificate' : 'Certificate of Academic Excellence');
+    const roster = (await db.query(`
+      SELECT l.id learner_id,l.first_name,l.last_name
+      FROM learners l
+      LEFT JOIN LATERAL (
+        SELECT e.class_id
+        FROM learner_enrollments e
+        WHERE e.school_id=l.school_id AND e.learner_id=l.id AND e.academic_year_id=$2
+          AND COALESCE(e.status,'ACTIVE') IN ('ACTIVE','COMPLETED')
+        ORDER BY (COALESCE(e.status,'ACTIVE')='ACTIVE') DESC,e.enrolled_at DESC
+        LIMIT 1
+      ) le ON true
+      WHERE l.school_id=$1 AND COALESCE(l.is_active,true)=true
+        AND COALESCE(le.class_id,l.class_id)=$3
+      ORDER BY l.last_name,l.first_name,l.id`,
+    [sid, yearId, classId])).rows;
+    if (!roster.length) return res.status(404).json({ error: 'No active learners were found in the selected class.' });
+    const officialResults = await buildMerit(sid, {
+      academic_year_id: yearId, term_id: termId, class_id: classId
+    }, { peers: false });
+    const expectedSubjectIds = (officialResults.subjects || []).map(subject => subject.subject_id);
+    if (!expectedSubjectIds.length) {
+      return res.status(409).json({ error: 'No official subjects are configured for this class and term.' });
+    }
+
+    const ranked = [];
+    for (let offset = 0; offset < roster.length; offset += 8) {
+      const batch = roster.slice(offset, offset + 8);
+      const reports = await Promise.all(batch.map(async learner => {
+        const report = await buildTermReport(sid, learner.learner_id, yearId, termId);
+        const result = officialMeritScore(report, {
+          subjectId: meritSubjectId, assessmentId, expectedSubjectIds
+        });
+        return { learner, result };
+      }));
+      if (reports.some(item => !item.result.complete)) {
+        return res.status(409).json({
+          error: 'Official results are unavailable or incomplete for one or more learners in this class. Complete and verify the results before creating merit certificates.',
+          incomplete_count: reports.filter(item => !item.result.complete).length
+        });
+      }
+      ranked.push(...reports.map(({ learner, result }) => ({ ...learner, avg_score: Number(result.score) })));
+    }
+    ranked.sort((a, b) => b.avg_score - a.avg_score ||
+      String(a.last_name || '').localeCompare(String(b.last_name || '')) ||
+      String(a.first_name || '').localeCompare(String(b.first_name || '')));
+    const winners = ranked.slice(0, topN);
+    const client = await db.pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(
+        'SELECT pg_advisory_xact_lock(hashtext($1))',
+        [`school-certificates:${sid}:${yearId}:${termId}`]
+      );
+      const existingRows = (await client.query(`
+        SELECT id,learner_id,certificate_no,status
+        FROM school_academic_certificates
+        WHERE school_id=$1 AND learner_id=ANY($2::uuid[]) AND category=$3
+          AND academic_year_id=$4 AND term_id=$5
+          AND subject_id IS NOT DISTINCT FROM $6::uuid
+          AND assessment_id IS NOT DISTINCT FROM $7::uuid
+        FOR UPDATE`,
+      [sid, winners.map(row => row.learner_id), category, yearId, termId, meritSubjectId, assessmentId])).rows;
+      const existingByLearner = new Map();
+      for (const row of existingRows) {
+        const key = String(row.learner_id);
+        if (!existingByLearner.has(key)) existingByLearner.set(key, []);
+        existingByLearner.get(key).push(row);
+      }
+      const created = [], existing = [];
+      let skippedExistingCount = 0;
+      for (let i = 0; i < winners.length; i++) {
+        const learner = winners[i], rank = i + 1;
+        const previous = existingByLearner.get(String(learner.learner_id));
+        if (previous) {
+          skippedExistingCount++;
+          existing.push(...previous.map(row => ({
+            id: row.id, learner_id: row.learner_id,
+            certificate_no: row.certificate_no, status: row.status
+          })));
+          continue;
+        }
+        const number = `ZAC-${new Date().getUTCFullYear()}-${crypto.randomBytes(12).toString('hex').toUpperCase()}`;
+        const statement = clean(b.achievement_statement, 1000) ||
+          `Achieved Position #${rank} with an official score of ${learner.avg_score.toFixed(2)}%${meritSubject?.name ? ` in ${meritSubject.name}` : ''}.`;
+        const inserted = (await client.query(`
+          INSERT INTO school_academic_certificates
+            (school_id, learner_id, academic_year_id, term_id, assessment_id, subject_id,
+             certificate_no, category, title, achievement_statement, subject_or_activity, achievement_date, metadata, created_by)
+          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,CURRENT_DATE,$12::jsonb,$13)
+          RETURNING id, certificate_no, learner_id, title, category, status`,
+        [sid, learner.learner_id, yearId, termId, assessmentId, meritSubjectId, number, category,
+          title, statement, meritSubject?.name || null,
+          JSON.stringify({ merit_score: Number(learner.avg_score.toFixed(2)), rank }), req.user.user_id])).rows[0];
+        await client.query(
+          `INSERT INTO audit_log(school_id,user_id,action,entity_type,entity_id,details)
+           VALUES($1,$2,'ACADEMIC_CERTIFICATE_DRAFT_CREATED','school_academic_certificate',$3,$4::jsonb)`,
+          [sid, req.user.user_id, inserted.id, JSON.stringify({
+            certificate_no: inserted.certificate_no, category, learner_id: learner.learner_id,
+            title, rank, merit_score: Number(learner.avg_score.toFixed(2))
+          })]
+        );
+        created.push(inserted);
+      }
+      await client.query('COMMIT');
+      return res.status(created.length ? 201 : 200).json({
+        created_count: created.length,
+        skipped_existing_count: skippedExistingCount,
+        created,
+        certificates: created,
+        existing
+      });
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw error;
+    } finally { client.release(); }
   } catch (error) {
-    await client.query('ROLLBACK').catch(() => {});
+    if (error.status) return res.status(error.status).json({ error: error.message });
     console.error('Bulk draft certificates from merit failed:', error);
     res.status(500).json({ error: 'Unable to create merit draft certificates.' });
-  } finally { client.release(); }
+  }
 });
 
 router.patch('/:schoolId/academic-certificates/:certificateId', schoolBoundary, roles(...WRITE), async (req, res) => {
@@ -1238,7 +1485,7 @@ router.post('/:schoolId/academic-certificates/:certificateId/revoke', schoolBoun
     const current = (await client.query('SELECT * FROM school_academic_certificates WHERE school_id = $1 AND id = $2 FOR UPDATE', [req.params.schoolId, req.params.certificateId])).rows[0];
     if (!current) { await client.query('ROLLBACK'); return res.status(404).json({ error: 'Certificate not found.' }); }
     assertCertificateTransition(current.status, 'REVOKED');
-    const revoked = (await client.query(`UPDATE school_academic_certificates SET status='REVOKED', revoked_by=$3, revoked_at=now(), revocation_reason=$4, updated_at=now() WHERE school_id=$1 AND id=$2 RETURNING *`, [req.params.schoolId, current.id, req.user.user_id, reason])).rows[0];
+    const revoked = (await client.query(`UPDATE school_academic_certificates SET status='REVOKED', revoked_by=$3, revoked_at=now(), revocation_reason=$4, updated_at=now() WHERE school_id=$1 AND id=$2 RETURNING id,certificate_no,status,revoked_at,revocation_reason`, [req.params.schoolId, current.id, req.user.user_id, reason])).rows[0];
     await client.query(`INSERT INTO audit_log(school_id, user_id, action, entity_type, entity_id, details) VALUES($1,$2,'ACADEMIC_CERTIFICATE_REVOKED','school_academic_certificate',$3,$4::jsonb)`, [req.params.schoolId, req.user.user_id, current.id, JSON.stringify({ certificate_no: current.certificate_no, reason })]);
     await client.query('COMMIT'); res.json(revoked);
   } catch (error) {
@@ -1295,13 +1542,11 @@ router.get('/:schoolId/academic-certificates/:certificateId/pdf', schoolBoundary
 });
 
 router.get('/:schoolId/learners/:learnerId/id-card.pdf', schoolBoundary, roles(...VIEW), async (req, res) => {
-  let client = null;
   try {
     if (!uuid.test(req.params.learnerId)) return res.status(400).json({ error: 'Invalid learner ID.' });
-    const requestedTemplate = documentTemplate(req.query.template, 'ID_CARD');
+    if (req.query.issue === '1') return res.status(405).json({ error: 'ID cards must be issued through the authorised POST endpoint.' });
+    const requestedTemplate = req.query.template ? documentTemplate(req.query.template, 'ID_CARD') : 'classic';
     if (!requestedTemplate) return res.status(400).json({ error: 'Select a supported ID card design.' });
-    const issue = req.query.issue === '1';
-    if (issue && !ISSUE.includes(String(req.user.role || '').toUpperCase())) return res.status(403).json({ error: 'Only authorised school leaders can issue or reprint ID cards.' });
     const academicYearId = req.query.academic_year_id || null;
     if (academicYearId && !uuid.test(academicYearId)) return res.status(400).json({ error: 'Invalid academic year.' });
     const cardOptions = validateIdCardOptions(req.query || {});
@@ -1313,46 +1558,80 @@ router.get('/:schoolId/learners/:learnerId/id-card.pdf', schoolBoundary, roles(.
     const learner = await loadLearnerForCard(req.params.schoolId, req.params.learnerId, academicYearId, yearLabel);
     if (!learner) return res.status(404).json({ error: 'Active learner not found in this school.' });
     const layoutOpts = await loadIdCardLayoutOptions(req.params.schoolId);
-    if (issue) { client = await db.pool.connect(); await client.query('BEGIN'); }
-    const issued = issue ? await issueOrReprintIdCard(req, learner, 'LEARNER', requestedTemplate, academicYearId, false, client, null, cardOptions) : null;
-    const renderHolder = issued ? { ...issued.snapshot, card_type: 'LEARNER' } : { ...learner, ...cardOptions, card_type: 'LEARNER' };
-    const template = issued ? issued.card.template_id : requestedTemplate;
-    const cardReference = issued?.card.card_reference || 'PREVIEW';
-    const qrBuffer = issued ? await QRCode.toBuffer(verificationUrl(req, '/verify-id-card.html', issued.token), { errorCorrectionLevel: 'M', margin: 1, width: 180 }) : null;
+    let card = null, token = null;
+    if (req.query.card_id) {
+      if (!ISSUE.includes(String(req.user.role || '').toUpperCase())) {
+        return res.status(403).json({ error: 'Only authorised school leaders can reprint an issued ID card.' });
+      }
+      if (!uuid.test(req.query.card_id)) return res.status(400).json({ error: 'Invalid ID card reference.' });
+      card = (await db.query(
+        `SELECT * FROM school_learner_cards
+         WHERE school_id=$1 AND learner_id=$2 AND id=$3 AND status='ACTIVE'`,
+        [req.params.schoolId, req.params.learnerId, req.query.card_id]
+      )).rows[0];
+      if (!card) return res.status(404).json({ error: 'Active learner ID card not found.' });
+      token = decryptDocumentToken(card.verification_token_ciphertext);
+    }
+    const renderHolder = card
+      ? { ...card.snapshot, card_type: 'LEARNER', valid_from: card.valid_from, valid_until: card.valid_until }
+      : { ...learner, ...cardOptions, card_type: 'LEARNER' };
+    const template = card ? card.template_id : requestedTemplate;
+    const cardReference = card?.card_reference || 'PREVIEW';
+    const qrBuffer = token ? await QRCode.toBuffer(verificationUrl(req, '/verify-id-card.html', token), { errorCorrectionLevel: 'M', margin: 1, width: 180 }) : null;
     const assets = await hydrateRenderAssets(req.params.schoolId, renderHolder);
     const side = req.query.side === 'both' ? 'both' : 'front';
     const pdfBuffer = await createIdCardPdf(renderHolder, template, { qrBuffer, cardReference }, side, assets, layoutOpts);
     const person = [renderHolder.first_name, renderHolder.middle_name, renderHolder.last_name].filter(Boolean).join('_').replace(/[^a-zA-Z0-9_-]/g, '-');
     const filename = `ZelimuCBC_ID_${clean(renderHolder.admission_no, 80).replace(/[^a-zA-Z0-9_-]/g, '-') || 'card'}_${person || 'learner'}_${template}.pdf`;
-    if (client) { await client.query('COMMIT'); client.release(); client = null; }
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `${req.query.download === '1' ? 'attachment' : 'inline'}; filename="${filename}"`);
-    if (issued) res.setHeader('X-Card-Reference', cardReference);
+    if (card) res.setHeader('X-Card-Reference', cardReference);
     res.send(pdfBuffer);
   } catch (error) {
-    if (client) { await client.query('ROLLBACK').catch(() => {}); client.release(); }
     if (error.status) return res.status(error.status).json({ error: error.message });
     console.error('Generate learner ID card failed:', error);
     if (!res.headersSent) res.status(500).json({ error: 'Unable to generate learner ID card.' }); else res.end();
   }
 });
 
+router.post('/:schoolId/learners/:learnerId/id-card/issue', schoolBoundary, roles(...ISSUE), async (req, res) => {
+  try {
+    const card = await createIdCard(req, 'LEARNER');
+    res.status(201).json(card);
+  } catch (error) {
+    if (error.status) return res.status(error.status).json({ error: error.message });
+    console.error('Issue learner ID card failed:', error);
+    res.status(500).json({ error: 'Unable to issue learner ID card.' });
+  }
+});
+
+router.post('/:schoolId/learners/:learnerId/id-card/reprint', schoolBoundary, roles(...ISSUE), async (req, res) => {
+  try {
+    const card = await recordIdCardReprint(req, req.params.learnerId, 'LEARNER');
+    res.json({ id: card.id, card_reference: card.card_reference, status: 'ACTIVE' });
+  } catch (error) {
+    if (error.status) return res.status(error.status).json({ error: error.message });
+    console.error('Prepare learner ID card reprint failed:', error);
+    res.status(500).json({ error: 'Unable to prepare learner ID card reprint.' });
+  }
+});
+
 router.get('/:schoolId/learners/:learnerId/id-card', schoolBoundary, roles(...VIEW), async (req, res) => {
   try {
     if (!uuid.test(req.params.learnerId)) return res.status(400).json({ error: 'Invalid learner ID.' });
-    const record = (await db.query(`SELECT id, card_reference, card_type, status, template_id, valid_from, valid_until, issued_at FROM school_learner_cards WHERE school_id=$1 AND learner_id=$2 ORDER BY issued_at DESC LIMIT 1`, [req.params.schoolId, req.params.learnerId])).rows[0];
-    res.json(record || null);
+    const record = (await db.query(`SELECT id, card_reference, card_type, status, template_id, valid_from, valid_until, issued_at, revoked_at, replaced_by
+      FROM school_learner_cards WHERE school_id=$1 AND learner_id=$2 ORDER BY issued_at DESC LIMIT 1`,
+    [req.params.schoolId, req.params.learnerId])).rows[0];
+    res.json(record ? { ...record, effective_status: idCardVerificationStatus(record) } : null);
   } catch (error) { console.error('Load learner ID card status failed:', error); res.status(500).json({ error: 'Unable to load learner ID card status.' }); }
 });
 
 router.get('/:schoolId/staff/:teacherId/id-card.pdf', schoolBoundary, roles(...VIEW), async (req, res) => {
-  let client = null;
   try {
     if (!uuid.test(req.params.teacherId)) return res.status(400).json({ error: 'Invalid staff ID.' });
-    const requestedTemplate = documentTemplate(req.query.template, 'ID_CARD');
+    if (req.query.issue === '1') return res.status(405).json({ error: 'ID cards must be issued through the authorised POST endpoint.' });
+    const requestedTemplate = req.query.template ? documentTemplate(req.query.template, 'ID_CARD') : 'classic';
     if (!requestedTemplate) return res.status(400).json({ error: 'Select a supported ID card design.' });
-    const issue = req.query.issue === '1';
-    if (issue && !ISSUE.includes(String(req.user.role || '').toUpperCase())) return res.status(403).json({ error: 'Only authorised school leaders can issue or reprint staff ID cards.' });
     const academicYearId = req.query.academic_year_id || null;
     if (academicYearId && !uuid.test(academicYearId)) return res.status(400).json({ error: 'Invalid academic year.' });
     const cardOptions = validateIdCardOptions(req.query || {});
@@ -1364,57 +1643,78 @@ router.get('/:schoolId/staff/:teacherId/id-card.pdf', schoolBoundary, roles(...V
     const staff = await loadStaffForCard(req.params.schoolId, req.params.teacherId, yearLabel);
     if (!staff) return res.status(404).json({ error: 'Active staff member not found in this school.' });
     const layoutOpts = await loadIdCardLayoutOptions(req.params.schoolId);
-    if (issue) { client = await db.pool.connect(); await client.query('BEGIN'); }
-    const issued = issue ? await issueOrReprintIdCard(req, staff, 'STAFF', requestedTemplate, academicYearId, false, client, null, cardOptions) : null;
-    const renderHolder = issued ? { ...issued.snapshot, card_type: 'STAFF' } : { ...staff, ...cardOptions, card_type: 'STAFF' };
-    const template = issued ? issued.card.template_id : requestedTemplate;
-    const cardReference = issued?.card.card_reference || 'PREVIEW';
-    const qrBuffer = issued ? await QRCode.toBuffer(verificationUrl(req, '/verify-id-card.html', issued.token), { errorCorrectionLevel: 'M', margin: 1, width: 180 }) : null;
+    let card = null, token = null;
+    if (req.query.card_id) {
+      if (!ISSUE.includes(String(req.user.role || '').toUpperCase())) {
+        return res.status(403).json({ error: 'Only authorised school leaders can reprint an issued ID card.' });
+      }
+      if (!uuid.test(req.query.card_id)) return res.status(400).json({ error: 'Invalid ID card reference.' });
+      card = (await db.query(
+        `SELECT * FROM school_learner_cards
+         WHERE school_id=$1 AND teacher_id=$2 AND id=$3 AND status='ACTIVE'`,
+        [req.params.schoolId, req.params.teacherId, req.query.card_id]
+      )).rows[0];
+      if (!card) return res.status(404).json({ error: 'Active staff ID card not found.' });
+      token = decryptDocumentToken(card.verification_token_ciphertext);
+    }
+    const renderHolder = card
+      ? { ...card.snapshot, card_type: 'STAFF', valid_from: card.valid_from, valid_until: card.valid_until }
+      : { ...staff, ...cardOptions, card_type: 'STAFF' };
+    const template = card ? card.template_id : requestedTemplate;
+    const cardReference = card?.card_reference || 'PREVIEW';
+    const qrBuffer = token ? await QRCode.toBuffer(verificationUrl(req, '/verify-id-card.html', token), { errorCorrectionLevel: 'M', margin: 1, width: 180 }) : null;
     const assets = await hydrateRenderAssets(req.params.schoolId, renderHolder);
     const side = req.query.side === 'both' ? 'both' : 'front';
     const pdfBuffer = await createIdCardPdf(renderHolder, template, { qrBuffer, cardReference }, side, assets, layoutOpts);
     const person = [renderHolder.first_name, renderHolder.middle_name, renderHolder.last_name].filter(Boolean).join('_').replace(/[^a-zA-Z0-9_-]/g, '-');
     const filename = `ZelimuCBC_StaffID_${clean(renderHolder.staff_no, 80).replace(/[^a-zA-Z0-9_-]/g, '-') || 'card'}_${person || 'staff'}_${template}.pdf`;
-    if (client) { await client.query('COMMIT'); client.release(); client = null; }
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `${req.query.download === '1' ? 'attachment' : 'inline'}; filename="${filename}"`);
-    if (issued) res.setHeader('X-Card-Reference', cardReference);
+    if (card) res.setHeader('X-Card-Reference', cardReference);
     res.send(pdfBuffer);
   } catch (error) {
-    if (client) { await client.query('ROLLBACK').catch(() => {}); client.release(); }
     if (error.status) return res.status(error.status).json({ error: error.message });
     console.error('Generate staff ID card failed:', error);
     if (!res.headersSent) res.status(500).json({ error: 'Unable to generate staff ID card.' }); else res.end();
   }
 });
 
+router.post('/:schoolId/staff/:teacherId/id-card/issue', schoolBoundary, roles(...ISSUE), async (req, res) => {
+  try {
+    const card = await createIdCard(req, 'STAFF');
+    res.status(201).json(card);
+  } catch (error) {
+    if (error.status) return res.status(error.status).json({ error: error.message });
+    console.error('Issue staff ID card failed:', error);
+    res.status(500).json({ error: 'Unable to issue staff ID card.' });
+  }
+});
+
+router.post('/:schoolId/staff/:teacherId/id-card/reprint', schoolBoundary, roles(...ISSUE), async (req, res) => {
+  try {
+    const card = await recordIdCardReprint(req, req.params.teacherId, 'STAFF');
+    res.json({ id: card.id, card_reference: card.card_reference, status: 'ACTIVE' });
+  } catch (error) {
+    if (error.status) return res.status(error.status).json({ error: error.message });
+    console.error('Prepare staff ID card reprint failed:', error);
+    res.status(500).json({ error: 'Unable to prepare staff ID card reprint.' });
+  }
+});
+
 router.get('/:schoolId/staff/:teacherId/id-card', schoolBoundary, roles(...VIEW), async (req, res) => {
   try {
     if (!uuid.test(req.params.teacherId)) return res.status(400).json({ error: 'Invalid staff ID.' });
-    const record = (await db.query(`SELECT id, card_reference, card_type, status, template_id, valid_from, valid_until, issued_at FROM school_learner_cards WHERE school_id=$1 AND teacher_id=$2 ORDER BY issued_at DESC LIMIT 1`, [req.params.schoolId, req.params.teacherId])).rows[0];
-    res.json(record || null);
+    const record = (await db.query(`SELECT id, card_reference, card_type, status, template_id, valid_from, valid_until, issued_at, revoked_at, replaced_by
+      FROM school_learner_cards WHERE school_id=$1 AND teacher_id=$2 ORDER BY issued_at DESC LIMIT 1`,
+    [req.params.schoolId, req.params.teacherId])).rows[0];
+    res.json(record ? { ...record, effective_status: idCardVerificationStatus(record) } : null);
   } catch (error) { console.error('Load staff ID card status failed:', error); res.status(500).json({ error: 'Unable to load staff ID card status.' }); }
 });
 
 router.post('/:schoolId/staff/:teacherId/id-card/replace', schoolBoundary, roles(...ISSUE), async (req, res) => {
   try {
-    if (!uuid.test(req.params.teacherId)) return res.status(400).json({ error: 'Invalid staff ID.' });
-    const reason = clean(req.body?.reason, 500);
-    if (reason.length < 4) return res.status(400).json({ error: 'Enter a replacement reason of at least four characters.' });
-    const template = documentTemplate(req.body?.template_id, 'ID_CARD');
-    if (!template) return res.status(400).json({ error: 'Select a supported ID card design.' });
-    const academicYearId = req.body?.academic_year_id || null;
-    if (academicYearId && !uuid.test(academicYearId)) return res.status(400).json({ error: 'Invalid academic year.' });
-    const cardOptions = validateIdCardOptions(req.body || {});
-    let yearLabel = null;
-    if (academicYearId) {
-      yearLabel = (await db.query('SELECT year_label FROM academic_years WHERE school_id=$1 AND id=$2', [req.params.schoolId, academicYearId])).rows[0]?.year_label;
-      if (!yearLabel) return res.status(400).json({ error: 'Academic year does not belong to this school.' });
-    }
-    const staff = await loadStaffForCard(req.params.schoolId, req.params.teacherId, yearLabel);
-    if (!staff) return res.status(404).json({ error: 'Active staff member not found in this school.' });
-    const { card } = await issueOrReprintIdCard(req, staff, 'STAFF', template, academicYearId, true, null, reason, cardOptions);
-    res.status(201).json({ card_reference: card.card_reference, status: card.status });
+    const card = await createIdCard(req, 'STAFF', true);
+    res.status(201).json(card);
   } catch (error) {
     if (error.status) return res.status(error.status).json({ error: error.message });
     console.error('Replace staff ID card failed:', error); res.status(500).json({ error: 'Unable to replace staff ID card.' });
@@ -1451,23 +1751,8 @@ router.post('/:schoolId/id-cards/bulk.pdf', schoolBoundary, roles(...ISSUE), asy
 
 router.post('/:schoolId/learners/:learnerId/id-card/replace', schoolBoundary, roles(...ISSUE), async (req, res) => {
   try {
-    if (!uuid.test(req.params.learnerId)) return res.status(400).json({ error: 'Invalid learner ID.' });
-    const reason = clean(req.body?.reason, 500);
-    if (reason.length < 4) return res.status(400).json({ error: 'Enter a replacement reason of at least four characters.' });
-    const template = documentTemplate(req.body?.template_id, 'ID_CARD');
-    if (!template) return res.status(400).json({ error: 'Select a supported ID card design.' });
-    const academicYearId = req.body?.academic_year_id || null;
-    if (academicYearId && !uuid.test(academicYearId)) return res.status(400).json({ error: 'Invalid academic year.' });
-    const cardOptions = validateIdCardOptions(req.body || {});
-    let yearLabel = null;
-    if (academicYearId) {
-      yearLabel = (await db.query('SELECT year_label FROM academic_years WHERE school_id=$1 AND id=$2', [req.params.schoolId, academicYearId])).rows[0]?.year_label;
-      if (!yearLabel) return res.status(400).json({ error: 'Academic year does not belong to this school.' });
-    }
-    const learner = await loadLearnerForCard(req.params.schoolId, req.params.learnerId, academicYearId, yearLabel);
-    if (!learner) return res.status(404).json({ error: 'Active learner not found in this school.' });
-    const { card } = await issueOrReprintIdCard(req, learner, 'LEARNER', template, academicYearId, true, null, reason, cardOptions);
-    res.status(201).json({ card_reference: card.card_reference, status: card.status });
+    const card = await createIdCard(req, 'LEARNER', true);
+    res.status(201).json(card);
   } catch (error) {
     if (error.status) return res.status(error.status).json({ error: error.message });
     console.error('Replace learner ID card failed:', error); res.status(500).json({ error: 'Unable to replace learner ID card.' });
@@ -1481,9 +1766,10 @@ router.post('/:schoolId/id-cards/:cardId/revoke', schoolBoundary, roles(...ISSUE
     const reason = clean(req.body?.reason, 500);
     if (reason.length < 4) return res.status(400).json({ error: 'Enter a revocation reason of at least four characters.' });
     await client.query('BEGIN');
-    const result = await client.query(`UPDATE school_learner_cards SET status='REVOKED', revoked_by=$3, revoked_at=now(), revocation_reason=$4, updated_at=now() WHERE school_id=$1 AND id=$2 AND status='ACTIVE' RETURNING card_reference`, [req.params.schoolId, req.params.cardId, req.user.user_id, reason]);
+    const result = await client.query(`UPDATE school_learner_cards SET status='REVOKED', revoked_by=$3, revoked_at=now(), revocation_reason=$4, updated_at=now() WHERE school_id=$1 AND id=$2 AND status='ACTIVE' RETURNING card_reference,card_type`, [req.params.schoolId, req.params.cardId, req.user.user_id, reason]);
     if (!result.rowCount) { await client.query('ROLLBACK'); return res.status(404).json({ error: 'Active ID card not found.' }); }
-    await client.query(`INSERT INTO audit_log(school_id, user_id, action, entity_type, entity_id, details) VALUES($1,$2,'LEARNER_ID_CARD_REVOKED','school_learner_card',$3,$4::jsonb)`, [req.params.schoolId, req.user.user_id, req.params.cardId, JSON.stringify({ card_reference: result.rows[0].card_reference, reason })]);
+    const action = result.rows[0].card_type === 'STAFF' ? 'STAFF_ID_CARD_REVOKED' : 'LEARNER_ID_CARD_REVOKED';
+    await client.query(`INSERT INTO audit_log(school_id, user_id, action, entity_type, entity_id, details) VALUES($1,$2,$3,'school_learner_card',$4,$5::jsonb)`, [req.params.schoolId, req.user.user_id, action, req.params.cardId, JSON.stringify({ card_reference: result.rows[0].card_reference, reason })]);
     await client.query('COMMIT'); res.json({ ok: true });
   } catch (error) {
     await client.query('ROLLBACK').catch(() => {});

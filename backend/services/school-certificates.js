@@ -106,6 +106,82 @@ function validateIdCardOptions(queryOrBody = {}) {
   return { valid_from: validFrom, valid_until: validUntil };
 }
 
+function idCardVerificationStatus(card, today = new Date().toISOString().slice(0, 10)) {
+  if (card.status === 'REPLACED' || card.status === 'REVOKED') return card.status;
+  if (card.valid_until && String(card.valid_until).slice(0, 10) < today) return 'EXPIRED';
+  if (card.valid_from && String(card.valid_from).slice(0, 10) > today) return 'NOT_YET_VALID';
+  return card.status;
+}
+
+function resolveIdCardMutation(activeCard, requested, action) {
+  const operation = String(action || '').toUpperCase();
+  if (operation === 'ISSUE') {
+    if (activeCard) {
+      throw Object.assign(new Error('An active ID card already exists. Reprint the existing card or explicitly replace it.'), { status: 409 });
+    }
+    return 'ISSUE';
+  }
+  if (operation === 'REPLACE') {
+    if (!activeCard) {
+      throw Object.assign(new Error('There is no active ID card to replace. Issue a new card instead.'), { status: 409 });
+    }
+    return 'REPLACE';
+  }
+  if (operation === 'REPRINT') {
+    if (!activeCard) {
+      throw Object.assign(new Error('No active ID card is available to reprint.'), { status: 404 });
+    }
+    if (activeCard.template_id !== requested.template_id ||
+        String(activeCard.valid_from || '') !== String(requested.valid_from || '') ||
+        String(activeCard.valid_until || '') !== String(requested.valid_until || '')) {
+      throw Object.assign(new Error('An active card exists with a different design or validity. Reprint the existing card or explicitly replace it.'), { status: 409 });
+    }
+    return 'REPRINT';
+  }
+  throw Object.assign(new Error('Select a valid ID card action.'), { status: 400 });
+}
+
+function officialMeritScore(report, {
+  subjectId = null, assessmentId = null, expectedSubjectIds = null
+} = {}) {
+  if (!report || !Array.isArray(report.subjects) || !report.subjects.length) {
+    return { complete: false, score: null };
+  }
+  if (!subjectId && expectedSubjectIds?.some(id =>
+    !report.subjects.some(subject => String(subject.subject_id) === String(id))
+  )) return { complete: false, score: null };
+  const subjects = subjectId
+    ? report.subjects.filter(subject => String(subject.subject_id) === String(subjectId))
+    : report.subjects;
+  if (!subjects.length) return { complete: false, score: null };
+  if (subjects.some(subject => !subject)) return { complete: false, score: null };
+
+  if (assessmentId) {
+    const scores = subjects.map(subject => {
+      const assessment = (subject.assessments || []).find(
+        entry => String(entry.id) === String(assessmentId)
+      );
+      return assessment && assessment.percent != null && Number.isFinite(Number(assessment.percent))
+        ? Number(assessment.percent)
+        : null;
+    });
+    if (scores.some(score => score === null)) return { complete: false, score: null };
+    return {
+      complete: true,
+      score: scores.reduce((sum, score) => sum + score, 0) / scores.length
+    };
+  }
+
+  if (subjects.some(subject => subject.average == null || !Number.isFinite(Number(subject.average)))) {
+    return { complete: false, score: null };
+  }
+  if (!subjectId && (report.overall_average == null || !Number.isFinite(Number(report.overall_average)))) {
+    return { complete: false, score: null };
+  }
+  const score = subjectId ? Number(subjects[0].average) : Number(report.overall_average);
+  return Number.isFinite(score) ? { complete: true, score } : { complete: false, score: null };
+}
+
 function assertCertificateTransition(current, next) {
   if (!TRANSITIONS[next]?.has(current)) {
     throw Object.assign(new Error(`A certificate cannot move from ${current} to ${next}.`), { status: 409 });
@@ -115,5 +191,8 @@ function assertCertificateTransition(current, next) {
 module.exports = {
   validateCertificateDraft,
   validateIdCardOptions,
+  idCardVerificationStatus,
+  resolveIdCardMutation,
+  officialMeritScore,
   assertCertificateTransition
 };

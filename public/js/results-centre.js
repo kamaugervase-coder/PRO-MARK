@@ -1460,7 +1460,7 @@
         if (tab === 'command' || tab === 'merit' || tab === 'analytics') switchTab(tab);
       });
     },
-    refresh: function () { return boot().then(function () { state.merit = null; state.analytics = null; return loadTab(state.tab); }); }
+    refresh: function (tab) { return boot().then(function () { state.merit = null; state.analytics = null; if (tab === 'merit' || tab === 'analytics' || tab === 'command') state.tab = tab; return loadTab(state.tab); }); }
   };
 
   if (root.classList.contains('nav-active')) boot();

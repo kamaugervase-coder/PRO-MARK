@@ -5,16 +5,28 @@ const {authenticate,roles,schoolBoundary}=require('../middleware/auth');
 const router=express.Router();
 const analyticsResponseCache=new Map();
 router.use(authenticate);
+for(const [path,allowedRoles] of [
+ ['/:schoolId/publish-class-results',['SCHOOL_ADMIN','ADMIN','CLASS_TEACHER']],
+ ['/:schoolId/publish-school-results',['SCHOOL_ADMIN','ADMIN']],
+ ['/:schoolId/publish-grade-results',['SCHOOL_ADMIN','ADMIN']],
+ ['/:schoolId/results-ready',['SCHOOL_ADMIN','ADMIN']]
+]){
+ router.post(path,schoolBoundary,roles(...allowedRoles),(_req,res)=>res.status(409).json({
+  error:'Direct result publishing is disabled. Stage results in the Results Publishing Centre, review them, then release them explicitly.'
+ }));
+}
 function buildPublicationSummary(rows){
  return rows.reduce((summary,row)=>({
   publications:summary.publications+1,
+  staged_publications:summary.staged_publications+(row.status==='STAGED'?1:0),
+  released_publications:summary.released_publications+(row.status==='PUBLISHED'?1:0),
   learners:summary.learners+Number(row.published_learners||0),
   sms_sent:summary.sms_sent+Number(row.sms_sent||0),
   sms_queued:summary.sms_queued+Number(row.sms_queued||0),
   sms_sending:summary.sms_sending+Number(row.sms_sending||0),
   sms_failed:summary.sms_failed+Number(row.sms_failed||0),
   sms_skipped:summary.sms_skipped+Number(row.sms_skipped||0)
- }),{publications:0,learners:0,sms_sent:0,sms_queued:0,sms_sending:0,sms_failed:0,sms_skipped:0});
+ }),{publications:0,staged_publications:0,released_publications:0,learners:0,sms_sent:0,sms_queued:0,sms_sending:0,sms_failed:0,sms_skipped:0});
 }
 async function classTeacherHasAssignment(schoolId,userId,classId,yearId){
  return (await db.query(`SELECT 1 FROM class_teacher_assignments cta
@@ -201,6 +213,46 @@ async function deliverSms({phone,message,school_id,learner_id}){
   return {status:'QUEUED',provider:provider||'UNCONFIGURED'};
 }
 
+router.get('/:schoolId/guardian-roster',schoolBoundary,roles('SCHOOL_ADMIN','ADMIN','HEADTEACHER','DEPUTY_HEADTEACHER','SENIOR_TEACHER','CLASS_TEACHER'),async(req,res)=>{
+ try{
+  const sid=req.params.schoolId,yearId=String(req.query.academic_year_id||''),classId=String(req.query.class_id||'');
+  if(!yearId||!classId)return res.status(400).json({error:'Academic year and class are required.'});
+  const context=(await db.query(`SELECT 1 FROM academic_years ay
+    JOIN classes c ON c.school_id=ay.school_id
+    WHERE ay.id=$1 AND c.id=$2 AND ay.school_id=$3`,[yearId,classId,sid])).rows[0];
+  if(!context)return res.status(404).json({error:'Academic year or class was not found in this school.'});
+  if(req.user.role==='CLASS_TEACHER'){
+   const assigned=(await db.query(`SELECT 1 FROM class_teacher_assignments a
+    JOIN teachers t ON t.id=a.teacher_id AND t.school_id=a.school_id
+    WHERE a.school_id=$1 AND a.class_id=$2 AND a.academic_year_id=$3 AND t.user_id=$4
+      AND COALESCE(a.is_active,true)=true AND COALESCE(t.is_active,true)=true LIMIT 1`,
+    [sid,classId,yearId,req.user.user_id])).rows[0];
+   if(!assigned)return res.status(403).json({error:'You can only manage guardians for your assigned class.'});
+  }
+  const q=await db.query(`SELECT l.id learner_id,l.admission_no,l.first_name,l.middle_name,l.last_name,
+    l.parent_phone,e.academic_year_id,e.class_id,c.name class_name,c.stream,
+    COUNT(DISTINCT pg.id)::int guardian_count,
+    COALESCE(jsonb_agg(DISTINCT jsonb_build_object(
+      'id',pg.id,'first_name',pg.first_name,'last_name',pg.last_name,'relationship',pg.relationship,
+      'phone',pg.phone,'alt_phone',pg.alt_phone,'email',pg.email,
+      'communication_consent',pg.communication_consent,'sms_enabled',pg.sms_enabled,
+      'is_active',pg.is_active,'is_primary',lg.is_primary
+    )) FILTER(WHERE pg.id IS NOT NULL),'[]'::jsonb) guardians
+    FROM learner_enrollments e
+    JOIN learners l ON l.id=e.learner_id AND l.school_id=e.school_id
+    JOIN classes c ON c.id=e.class_id AND c.school_id=e.school_id
+    LEFT JOIN learner_guardians lg ON lg.learner_id=l.id
+    LEFT JOIN parent_guardians pg ON pg.id=lg.parent_guardian_id AND pg.school_id=e.school_id
+    WHERE e.school_id=$1 AND e.academic_year_id=$2 AND e.class_id=$3
+      AND COALESCE(e.status,'ACTIVE')='ACTIVE' AND COALESCE(l.is_active,true)=true
+    GROUP BY l.id,e.academic_year_id,e.class_id,c.id
+    ORDER BY l.last_name,l.first_name,l.id`,[sid,yearId,classId]);
+  res.json(q.rows);
+ }catch(e){
+  console.error('Guardian class roster failed:',e);
+  res.status(e.status||400).json({error:e.code==='42703'?'Apply the additive guardian contact migration before loading this roster.':e.message});
+ }
+});
 router.get('/:schoolId/parents',schoolBoundary,roles('SCHOOL_ADMIN','ADMIN','HEADTEACHER','DEPUTY_HEADTEACHER','SENIOR_TEACHER','CLASS_TEACHER'),async(req,res)=>{try{
  const classScope=req.user.role==='CLASS_TEACHER'?`AND EXISTS(
   SELECT 1 FROM learner_guardians lgs JOIN learner_enrollments le ON le.learner_id=lgs.learner_id AND le.school_id=pg.school_id
@@ -211,20 +263,96 @@ router.get('/:schoolId/parents',schoolBoundary,roles('SCHOOL_ADMIN','ADMIN','HEA
  const params=req.user.role==='CLASS_TEACHER'?[req.params.schoolId,req.user.user_id]:[req.params.schoolId];
  const q=await db.query(`SELECT pg.*,count(lg.learner_id)::int learner_count FROM parent_guardians pg LEFT JOIN learner_guardians lg ON lg.parent_guardian_id=pg.id WHERE pg.school_id=$1 AND COALESCE(pg.is_active,true)=true ${classScope} GROUP BY pg.id ORDER BY pg.last_name,pg.first_name`,params);res.json(q.rows)
  }catch(e){res.status(500).json({error:'Unable to load parents'})}});
-router.post('/:schoolId/parents',schoolBoundary,roles('SCHOOL_ADMIN','ADMIN','CLASS_TEACHER','SENIOR_TEACHER'),async(req,res)=>{try{const b=req.body;if(!String(b.first_name||'').trim()||!String(b.last_name||'').trim()||!String(b.phone||'').trim())return res.status(400).json({error:'Parent name and phone are required'});const q=await db.query(`INSERT INTO parent_guardians(school_id,first_name,last_name,relationship,phone,email,preferred_language,communication_consent,sms_enabled) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`,[req.params.schoolId,String(b.first_name).trim(),String(b.last_name).trim(),b.relationship||null,String(b.phone).trim(),b.email||null,b.preferred_language||null,b.communication_consent!==false,b.sms_enabled!==false]);res.status(201).json(q.rows[0])}catch(e){res.status(400).json({error:e.message})}});
-router.patch('/:schoolId/parents/:parentId',schoolBoundary,roles('SCHOOL_ADMIN','ADMIN','CLASS_TEACHER','SENIOR_TEACHER'),async(req,res)=>{
- const b=req.body||{},sid=req.params.schoolId,id=req.params.parentId;
- const first=String(b.first_name||'').trim(),last=String(b.last_name||'').trim(),phone=String(b.phone||'').trim();
- if(!first||!last||!phone)return res.status(400).json({error:'Parent first name, last name and phone are required.'});
+router.post('/:schoolId/parents',schoolBoundary,roles('SCHOOL_ADMIN','ADMIN','CLASS_TEACHER','SENIOR_TEACHER'),async(req,res)=>{
+ const b=req.body||{},sid=req.params.schoolId;
+ const first=String(b.first_name||'').trim(),last=String(b.last_name||'').trim();
+ const phone=String(b.phone||'').trim(),altPhone=String(b.alt_phone||'').trim();
+ const email=String(b.email||'').trim();
+ if(!first||!last)return res.status(400).json({error:'Parent/guardian first and last names are required.'});
+ for(const [label,value] of [['phone',phone],['alternate phone',altPhone]]){
+  if(value){const digits=value.replace(/\D/g,'');if(digits.length<7||digits.length>15)return res.status(400).json({error:`Enter a valid ${label} number.`});}
+ }
+ if(email&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))return res.status(400).json({error:'Enter a valid email address.'});
+ if(!phone&&!altPhone&&!email)return res.status(400).json({error:'Provide a phone, alternate phone or email so this guardian can be matched without creating duplicates.'});
+ for(const field of ['communication_consent','sms_enabled']){
+  if(b[field]!==undefined&&![true,false,'true','false'].includes(b[field]))
+   return res.status(400).json({error:`${field.replaceAll('_',' ')} must be true or false.`});
+ }
+ const c=await db.pool.connect();
  try{
-  const q=await db.query(`UPDATE parent_guardians SET first_name=$3,last_name=$4,relationship=$5,phone=$6,email=$7,preferred_language=$8,
-    communication_consent=COALESCE($9,communication_consent),sms_enabled=COALESCE($10,sms_enabled)
-    WHERE id=$1 AND school_id=$2 RETURNING *`,
-   [id,sid,first,last,String(b.relationship||'').trim()||null,phone,String(b.email||'').trim()||null,String(b.preferred_language||'').trim()||null,
-    b.communication_consent===undefined?null:Boolean(b.communication_consent),b.sms_enabled===undefined?null:Boolean(b.sms_enabled)]);
-  if(!q.rows[0])return res.status(404).json({error:'Parent/guardian not found.'});
+  await c.query('BEGIN');
+  const identifiers=[phone,altPhone].filter(Boolean).map(value=>`phone:${value.replace(/\D/g,'')}`);
+  if(email)identifiers.push(`email:${email.toLowerCase()}`);
+  for(const identifier of [...new Set(identifiers)].sort())
+   await c.query('SELECT pg_advisory_xact_lock(hashtext($1))',[`${sid}:guardian:${identifier}`]);
+  const existing=(await c.query(`SELECT * FROM parent_guardians
+   WHERE school_id=$1 AND (
+    ($2<>'' AND (
+     lower(regexp_replace(COALESCE(phone,''),'[^0-9]','','g'))=lower(regexp_replace($2,'[^0-9]','','g'))
+     OR lower(regexp_replace(COALESCE(alt_phone,''),'[^0-9]','','g'))=lower(regexp_replace($2,'[^0-9]','','g'))
+    ))
+    OR ($3<>'' AND (
+     lower(regexp_replace(COALESCE(phone,''),'[^0-9]','','g'))=lower(regexp_replace($3,'[^0-9]','','g'))
+     OR lower(regexp_replace(COALESCE(alt_phone,''),'[^0-9]','','g'))=lower(regexp_replace($3,'[^0-9]','','g'))
+    ))
+    OR ($4<>'' AND lower(trim(COALESCE(email,'')))=lower(trim($4)))
+   ) ORDER BY is_active DESC,created_at LIMIT 1 FOR UPDATE`,
+   [sid,phone,altPhone,email])).rows[0];
+  if(existing){
+   await c.query('COMMIT');
+   return res.json({...existing,duplicate:true,message:'An existing school guardian matches these contact details. No duplicate record was created.'});
+  }
+  const result=(await c.query(`INSERT INTO parent_guardians(
+   school_id,first_name,last_name,relationship,phone,alt_phone,email,preferred_language,communication_consent,sms_enabled
+  ) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *`,
+   [sid,first,last,String(b.relationship||'').trim()||null,phone||null,altPhone||null,email||null,
+    String(b.preferred_language||'').trim()||null,b.communication_consent===true||b.communication_consent==='true',
+    b.sms_enabled===true||b.sms_enabled==='true'])).rows[0];
+  await c.query(`INSERT INTO audit_log(school_id,user_id,action,entity_type,entity_id,details)
+   VALUES($1,$2,'GUARDIAN_CREATED','PARENT_GUARDIAN',$3,$4::jsonb)`,
+   [sid,req.user.user_id,result.id,JSON.stringify({communication_consent:result.communication_consent,sms_enabled:result.sms_enabled})]);
+  await c.query('COMMIT');
+  res.status(201).json(result);
+ }catch(e){
+  try{await c.query('ROLLBACK')}catch{}
+  console.error('Create parent/guardian failed:',e);
+  res.status(e.status||400).json({error:e.code==='42703'?'Apply the additive guardian contact migration before creating guardians.':e.message});
+ }finally{c.release();}
+});
+router.patch('/:schoolId/parents/:parentId',schoolBoundary,roles('SCHOOL_ADMIN','ADMIN','CLASS_TEACHER','SENIOR_TEACHER'),async(req,res)=>{
+ const b=req.body||{},sid=req.params.schoolId,id=req.params.parentId,c=await db.pool.connect();
+ const allowed=['first_name','last_name','relationship','phone','alt_phone','email','preferred_language','communication_consent','sms_enabled'];
+ try{
+  const fields=allowed.filter(field=>Object.hasOwn(b,field));
+  if(!fields.length)return res.status(400).json({error:'Provide at least one guardian field to update.'});
+  for(const field of ['first_name','last_name']){
+   if(Object.hasOwn(b,field)&&!String(b[field]||'').trim())return res.status(400).json({error:`Guardian ${field.replace('_',' ')} cannot be blank.`});
+  }
+  for(const field of ['communication_consent','sms_enabled']){
+   if(Object.hasOwn(b,field)&&![true,false,'true','false'].includes(b[field]))
+    return res.status(400).json({error:`${field.replaceAll('_',' ')} must be true or false.`});
+  }
+  const values=fields.map(field=>{
+   const value=b[field];
+   if(field==='communication_consent'||field==='sms_enabled')return value===true||value==='true';
+   if(['first_name','last_name'].includes(field))return String(value).trim();
+   return String(value??'').trim()||null;
+  });
+  const set=fields.map((field,index)=>`${field}=$${index+3}`).join(',');
+  await c.query('BEGIN');
+  const q=await c.query(`UPDATE parent_guardians SET ${set},updated_at=now()
+   WHERE id=$1 AND school_id=$2 RETURNING *`,[id,sid,...values]);
+  if(!q.rows[0])throw Object.assign(new Error('Parent/guardian not found.'),{status:404});
+  await c.query(`INSERT INTO audit_log(school_id,user_id,action,entity_type,entity_id,details)
+   VALUES($1,$2,'GUARDIAN_UPDATED','PARENT_GUARDIAN',$3,$4::jsonb)`,
+   [sid,req.user.user_id,id,JSON.stringify({fields,communication_consent:q.rows[0].communication_consent,sms_enabled:q.rows[0].sms_enabled})]);
+  await c.query('COMMIT');
   res.json(q.rows[0]);
- }catch(e){res.status(400).json({error:e.message});}
+ }catch(e){
+  try{await c.query('ROLLBACK')}catch{}
+  console.error('Update parent/guardian failed:',e);
+  res.status(e.status||400).json({error:e.code==='42703'?'Apply the additive guardian contact migration before updating alternate phone details.':e.message});
+ }finally{c.release();}
 });
 // Removing a guardian unlinks them from every learner and deactivates the record
 // instead of destroying message history needed for delivery auditing.
@@ -274,23 +402,72 @@ router.post('/:schoolId/publish-class-results',schoolBoundary,roles('SCHOOL_ADMI
  res.status(201).json({learners:learners.length,sent,queued,skipped,failed,details,message:'Class result publication completed; duplicate result notifications are skipped.'});
  }catch(e){res.status(400).json({error:e.message})}});
 router.post('/:schoolId/link',schoolBoundary,roles('SCHOOL_ADMIN','ADMIN','CLASS_TEACHER','SENIOR_TEACHER'),async(req,res)=>{
- const sid=req.params.schoolId;
+ const sid=req.params.schoolId,c=await db.pool.connect();
  try{
   const {learner_id,parent_guardian_id,is_primary}=req.body||{};
-  const learner=(await db.query('SELECT id FROM learners WHERE id=$1 AND school_id=$2',[learner_id,sid])).rows[0];
-  const parent=(await db.query('SELECT id,COALESCE(is_active,true) is_active FROM parent_guardians WHERE id=$1 AND school_id=$2',[parent_guardian_id,sid])).rows[0];
-  if(!learner||!parent)return res.status(404).json({error:'Learner or parent not found'});
-  if(parent.is_active===false)return res.status(409).json({error:'That guardian has been removed. Restore or create an active guardian before linking.'});
+  if(!learner_id||!parent_guardian_id)return res.status(400).json({error:'Learner and guardian are required.'});
+  if(is_primary!==undefined&&![true,false,'true','false'].includes(is_primary))return res.status(400).json({error:'Primary guardian must be true or false.'});
+  await c.query('BEGIN');
+  const learner=(await c.query('SELECT id FROM learners WHERE id=$1 AND school_id=$2 AND COALESCE(is_active,true)=true FOR UPDATE',[learner_id,sid])).rows[0];
+  const parent=(await c.query('SELECT id,COALESCE(is_active,true) is_active FROM parent_guardians WHERE id=$1 AND school_id=$2 FOR UPDATE',[parent_guardian_id,sid])).rows[0];
+  if(!learner||!parent)throw Object.assign(new Error('Learner or parent not found.'),{status:404});
+  if(parent.is_active===false){await c.query('ROLLBACK');return res.status(409).json({error:'That guardian has been removed. Restore or create an active guardian before linking.'});}
   if(req.user.role==='CLASS_TEACHER'){
-   const ok=(await db.query(`SELECT 1 FROM learner_enrollments e
+   const ok=(await c.query(`SELECT 1 FROM learner_enrollments e
      JOIN class_teacher_assignments cta ON cta.school_id=e.school_id AND cta.class_id=e.class_id AND cta.academic_year_id=e.academic_year_id
      JOIN teachers t ON t.id=cta.teacher_id AND t.school_id=cta.school_id
-     WHERE e.school_id=$1 AND e.learner_id=$2 AND t.user_id=$3 LIMIT 1`,[sid,learner_id,req.user.user_id])).rows[0];
-   if(!ok)return res.status(403).json({error:'You can only link guardians to learners in a class assigned to you as Class Teacher.'});
+     WHERE e.school_id=$1 AND e.learner_id=$2 AND COALESCE(e.status,'ACTIVE')='ACTIVE'
+       AND t.user_id=$3 AND COALESCE(t.is_active,true)=true AND COALESCE(cta.is_active,true)=true LIMIT 1`,
+    [sid,learner_id,req.user.user_id])).rows[0];
+   if(!ok){await c.query('ROLLBACK');return res.status(403).json({error:'You can only link guardians to learners in your currently assigned class.'});}
   }
-  await db.query(`INSERT INTO learner_guardians(learner_id,parent_guardian_id,is_primary) VALUES($1,$2,$3) ON CONFLICT(learner_id,parent_guardian_id) DO UPDATE SET is_primary=EXCLUDED.is_primary`,[learner_id,parent_guardian_id,is_primary===true]);
-  res.status(201).json({ok:true});
- }catch(e){res.status(400).json({error:e.message});}
+  const primary=is_primary===true||is_primary==='true';
+  if(primary)await c.query('UPDATE learner_guardians SET is_primary=false WHERE learner_id=$1',[learner_id]);
+  const linked=await c.query(`INSERT INTO learner_guardians(learner_id,parent_guardian_id,is_primary)
+   VALUES($1,$2,$3) ON CONFLICT(learner_id,parent_guardian_id)
+   DO UPDATE SET is_primary=EXCLUDED.is_primary RETURNING learner_id`,
+   [learner_id,parent_guardian_id,primary]);
+  await c.query(`INSERT INTO audit_log(school_id,user_id,action,entity_type,entity_id,details)
+   VALUES($1,$2,'GUARDIAN_LINKED','LEARNER_GUARDIAN',$3,$4::jsonb)`,
+   [sid,req.user.user_id,learner_id,JSON.stringify({parent_guardian_id,is_primary:primary})]);
+  await c.query('COMMIT');
+  res.status(201).json({ok:true,learner_id:linked.rows[0].learner_id,parent_guardian_id});
+ }catch(e){try{await c.query('ROLLBACK')}catch{}console.error('Link guardian failed:',e);res.status(e.status||400).json({error:e.message});}
+ finally{c.release();}
+});
+router.delete('/:schoolId/learner/:learnerId/parents/:parentId',schoolBoundary,roles('SCHOOL_ADMIN','ADMIN','HEADTEACHER','DEPUTY_HEADTEACHER','SENIOR_TEACHER','CLASS_TEACHER'),async(req,res)=>{
+ const {schoolId:sid,learnerId,parentId}=req.params,c=await db.pool.connect();
+ try{
+  await c.query('BEGIN');
+  const learner=(await c.query('SELECT id FROM learners WHERE id=$1 AND school_id=$2 FOR UPDATE',[learnerId,sid])).rows[0];
+  if(!learner)throw Object.assign(new Error('Learner not found.'),{status:404});
+  if(req.user.role==='CLASS_TEACHER'){
+   const assigned=(await c.query(`SELECT 1 FROM learner_enrollments e
+    JOIN class_teacher_assignments a ON a.school_id=e.school_id AND a.class_id=e.class_id AND a.academic_year_id=e.academic_year_id
+    JOIN teachers t ON t.id=a.teacher_id AND t.school_id=a.school_id
+    WHERE e.school_id=$1 AND e.learner_id=$2 AND COALESCE(e.status,'ACTIVE')='ACTIVE'
+      AND t.user_id=$3 AND COALESCE(t.is_active,true)=true AND COALESCE(a.is_active,true)=true LIMIT 1`,
+    [sid,learnerId,req.user.user_id])).rows[0];
+   if(!assigned)throw Object.assign(new Error('You can only manage guardians for your currently assigned class.'),{status:403});
+  }
+  const removed=(await c.query(`DELETE FROM learner_guardians lg USING parent_guardians pg
+   WHERE lg.learner_id=$1 AND lg.parent_guardian_id=$2 AND pg.id=lg.parent_guardian_id AND pg.school_id=$3
+   RETURNING lg.is_primary`,[learnerId,parentId,sid])).rows[0];
+  if(!removed)throw Object.assign(new Error('Guardian link not found.'),{status:404});
+  if(removed.is_primary){
+   const next=(await c.query(`SELECT lg.parent_guardian_id FROM learner_guardians lg
+    JOIN parent_guardians pg ON pg.id=lg.parent_guardian_id AND pg.school_id=$2
+    WHERE lg.learner_id=$1 AND COALESCE(pg.is_active,true)=true
+    ORDER BY lg.created_at,lg.parent_guardian_id LIMIT 1`,[learnerId,sid])).rows[0];
+   if(next)await c.query('UPDATE learner_guardians SET is_primary=true WHERE learner_id=$1 AND parent_guardian_id=$2',[learnerId,next.parent_guardian_id]);
+  }
+  await c.query(`INSERT INTO audit_log(school_id,user_id,action,entity_type,entity_id,details)
+   VALUES($1,$2,'GUARDIAN_UNLINKED','LEARNER_GUARDIAN',$3,$4::jsonb)`,
+   [sid,req.user.user_id,learnerId,JSON.stringify({parent_guardian_id:parentId})]);
+  await c.query('COMMIT');
+  res.json({ok:true,learner_id:learnerId,parent_guardian_id:parentId,message:'Guardian was unlinked from this learner only.'});
+ }catch(e){try{await c.query('ROLLBACK')}catch{}console.error('Unlink guardian failed:',e);res.status(e.status||400).json({error:e.message});}
+ finally{c.release();}
 });
 router.get('/:schoolId/learner/:learnerId/parents',schoolBoundary,roles('SCHOOL_ADMIN','ADMIN','HEADTEACHER','DEPUTY_HEADTEACHER','SENIOR_TEACHER','CLASS_TEACHER','TEACHER'),async(req,res)=>{try{const q=await db.query(`SELECT pg.*,lg.is_primary FROM parent_guardians pg JOIN learner_guardians lg ON lg.parent_guardian_id=pg.id WHERE pg.school_id=$1 AND lg.learner_id=$2 ORDER BY lg.is_primary DESC,pg.last_name`,[req.params.schoolId,req.params.learnerId]);res.json(q.rows)}catch(e){res.status(500).json({error:'Unable to load learner parents'})}});
 router.post('/:schoolId/send',schoolBoundary,roles('SCHOOL_ADMIN','ADMIN','CLASS_TEACHER'),async(req,res)=>{
@@ -476,6 +653,43 @@ async function ensurePublicationLifecycleSchema(){
  if(Number(result.rows[0]?.column_count)!==2)
   throw Object.assign(new Error('Apply database migration 038_result_publication_lifecycle.sql before archiving or withdrawing publications.'),{status:503});
 }
+async function ensureControlledReleaseSchema(){
+ const result=await db.query(`
+  SELECT
+   (SELECT COUNT(*)::int FROM information_schema.columns
+    WHERE table_schema=ANY(current_schemas(false)) AND table_name='result_publications'
+     AND column_name IN ('override_reason','released_at','released_by')) publication_columns,
+   (SELECT COUNT(*)::int FROM information_schema.columns
+    WHERE table_schema=ANY(current_schemas(false)) AND table_name='communication_message_attempts'
+     AND column_name IN ('attempt_no','attempt_type','resend_reason','attempted_by')) attempt_columns,
+   to_regclass('communication_message_attempts') IS NOT NULL attempts_table
+ `);
+ if(Number(result.rows[0]?.publication_columns)!==3||Number(result.rows[0]?.attempt_columns)!==4||!result.rows[0]?.attempts_table)
+  throw Object.assign(new Error('Apply tracked migration 005_controlled_result_release.sql with npm run db:migrate before staging or releasing results.'),{status:503});
+}
+async function startNotificationAttempt(schoolId,messageId,userId,type,provider,resendReason=null){
+ const result=await db.query(`
+  INSERT INTO communication_message_attempts(
+   school_id,communication_message_id,attempt_no,attempt_type,status,provider,attempted_by,resend_reason
+  )
+  SELECT $1,m.id,COALESCE(MAX(a.attempt_no),0)+1,$3,'SENDING',$4,$5,$6
+  FROM communication_messages m
+  LEFT JOIN communication_message_attempts a
+   ON a.communication_message_id=m.id AND a.school_id=m.school_id
+  WHERE m.id=$2 AND m.school_id=$1
+  GROUP BY m.id RETURNING id,attempt_no
+ `,[schoolId,messageId,type,provider,userId,resendReason]);
+ if(!result.rows[0])throw new Error('Unable to record notification attempt.');
+ return result.rows[0];
+}
+async function finishNotificationAttempt(schoolId,attemptId,{status,provider,providerMessageId,failure}){
+ await db.query(`
+  UPDATE communication_message_attempts
+  SET status=$3,provider=$4,provider_message_id=COALESCE($5,provider_message_id),
+      failure_reason=$6,completed_at=now()
+  WHERE id=$1 AND school_id=$2
+ `,[attemptId,schoolId,status,provider,providerMessageId,failure]);
+}
 async function validatePublicationScope(sid,yearId,termId,levelIds,classIds){
  if(!yearId||!termId)throw Object.assign(new Error('Academic year and term are required.'),{status:400});
  const period=await db.query(
@@ -513,14 +727,14 @@ async function publicationRoster(sid,yearId,termId,levelIds,classIds){
     EXISTS(
       SELECT 1 FROM result_publication_records r
       WHERE r.school_id=$1 AND r.learner_id=l.id
-        AND r.academic_year_id=$2 AND r.term_id=$3
+        AND r.academic_year_id=$2 AND r.term_id=$3 AND r.assessment_id IS NULL
     ) result_published,
     EXISTS(
       SELECT 1 FROM communication_messages cm
       WHERE cm.school_id=$1 AND cm.learner_id=l.id
         AND cm.parent_guardian_id=pg.id
         AND cm.academic_year_id=$2 AND cm.term_id=$3
-        AND cm.message_type='PUBLISHED_RESULTS'
+        AND cm.assessment_id IS NULL AND cm.message_type='PUBLISHED_RESULTS'
     ) already_published
   FROM learner_enrollments e
   JOIN learners l ON l.id=e.learner_id AND l.school_id=e.school_id
@@ -572,6 +786,11 @@ function hasPublishableResults(report){
  return Boolean(report&&Array.isArray(report.subjects)&&
   report.subjects.some(subject=>subject.average!==null&&subject.average!==undefined));
 }
+function incompleteResultSubjects(report){
+ return (report?.subjects||[])
+  .filter(subject=>subject.average===null||subject.average===undefined)
+  .map(subject=>String(subject.subject_name||subject.subject_code||'Unspecified subject'));
+}
 async function publicationReportPreview(sid,learners,yearId,termId){
  const result=new Array(learners.length);let next=0;
  const worker=async()=>{
@@ -581,7 +800,8 @@ async function publicationReportPreview(sid,learners,yearId,termId){
     const report=await buildTermReport(sid,learner.learner_id,yearId,termId);
     result[index]=hasPublishableResults(report)?{
      ready:true,average:report.overall_average,grade:report.overall_grade||null,
-     subjects:(report.subjects||[]).length
+     subjects:(report.subjects||[]).length,
+     incomplete_subjects:incompleteResultSubjects(report)
     }:{ready:false,reason:'No saved subject marks are available for this learner and term.'};
    }catch(e){result[index]={ready:false,reason:`Unable to prepare result: ${e.message}`};}
   }
@@ -593,8 +813,64 @@ router.get('/:schoolId/publication-preview',schoolBoundary,roles('SCHOOL_ADMIN',
  try{
   const sid=req.params.schoolId,yearId=String(req.query.academic_year_id||''),termId=String(req.query.term_id||'');
   const levelIds=publicationIds(req.query.level_ids),classIds=publicationIds(req.query.class_ids);
+  const assessmentIds=publicationIds(req.query.assessment_ids),assessmentId=String(req.query.assessment_id||assessmentIds[0]||'');
   await ensureResultsCentreSchema();
+  await ensureAssessmentPublishSchema();
   await validatePublicationScope(sid,yearId,termId,levelIds,classIds);
+  if(assessmentId){
+   await ensureAssessmentPublishSchema();
+   if(!assessmentIds.includes(assessmentId))assessmentIds.unshift(assessmentId);
+   if(assessmentIds.length>1000)return res.status(400).json({error:'Too many assessments were selected.'});
+   const assessments=(await db.query('SELECT id,assessment_type,name FROM assessments WHERE id=ANY($1::uuid[]) AND school_id=$2 AND academic_year_id=$3 AND term_id=$4',[assessmentIds,sid,yearId,termId])).rows;
+   if(assessments.length!==new Set(assessmentIds).size)return res.status(404).json({error:'One or more selected assessments were not found for this year and term.'});
+   if(!areAssessmentGroupCompatible(assessments))return res.status(400).json({error:'Selected assessment records must belong to one assessment type and name.'});
+   const learners=(await db.query(`
+    SELECT DISTINCT l.id learner_id,l.admission_no,l.first_name,l.middle_name,l.last_name,
+      c.id class_id,c.name class_name,c.stream
+    FROM learner_enrollments e
+    JOIN learners l ON l.id=e.learner_id AND l.school_id=e.school_id
+    JOIN classes c ON c.id=e.class_id AND c.school_id=e.school_id
+    WHERE e.school_id=$1 AND e.academic_year_id=$2 AND e.class_id=ANY($3::uuid[])
+      AND COALESCE(e.status,'ACTIVE') IN ('ACTIVE','COMPLETED')
+      AND COALESCE(l.is_active,true)=true
+    ORDER BY c.name,c.stream,l.last_name,l.first_name
+   `,[sid,yearId,classIds])).rows;
+   const previews=[];
+   for(const learner of learners){
+    const snapshot=await assessmentResultSnapshot(sid,learner.learner_id,yearId,termId,assessmentId,assessmentIds);
+    const previouslyPublished=Boolean((await db.query(`
+     SELECT 1 FROM result_publication_records WHERE school_id=$1 AND learner_id=$2
+      AND academic_year_id=$3 AND term_id=$4 AND assessment_id=$5 LIMIT 1
+    `,[sid,learner.learner_id,yearId,termId,assessmentId])).rowCount);
+    const parents=(await db.query(`
+     SELECT pg.id,concat_ws(' ',pg.first_name,pg.last_name) name,pg.phone,
+      COALESCE(pg.is_active,false) parent_active,COALESCE(pg.sms_enabled,false) sms_enabled,
+      COALESCE(pg.communication_consent,false) communication_consent,
+      EXISTS(SELECT 1 FROM communication_messages m WHERE m.school_id=$1 AND m.learner_id=$2
+       AND m.parent_guardian_id=pg.id AND m.academic_year_id=$3 AND m.term_id=$4
+       AND m.assessment_id=$5 AND m.message_type='PUBLISHED_RESULTS') already_published
+     FROM learner_guardians lg JOIN parent_guardians pg ON pg.id=lg.parent_guardian_id AND pg.school_id=$1
+     WHERE lg.learner_id=$2
+     ORDER BY lg.is_primary DESC,pg.last_name,pg.first_name
+    `,[sid,learner.learner_id,yearId,termId,assessmentId])).rows.map(parent=>({
+     id:parent.id,name:parent.name,phone:parent.phone||'',
+     eligible:Boolean(parent.parent_active&&parent.sms_enabled&&parent.communication_consent&&String(parent.phone||'').trim()),
+     already_published:Boolean(parent.already_published)
+    }));
+    previews.push({...learner,previously_published:previouslyPublished,parents,
+     eligible_recipients:parents.filter(parent=>parent.eligible&&!parent.already_published).length,
+     result:snapshot?{ready:true,average:snapshot.overall_average,grade:null,subjects:snapshot.subjects.length,incomplete_subjects:[]}
+      :{ready:false,reason:'No official saved marks are available for this assessment.'}});
+   }
+   return res.json({learners:previews,summary:{
+    learners:previews.length,eligible_recipients:previews.reduce((sum,learner)=>sum+learner.eligible_recipients,0),
+    no_eligible_contact:previews.filter(learner=>!learner.parents.some(parent=>parent.eligible)).length,
+    already_published:previews.filter(learner=>learner.previously_published).length,
+    results_ready:previews.filter(learner=>learner.result.ready&&!learner.previously_published).length,
+    results_unavailable:previews.filter(learner=>!learner.result.ready).length,
+    incomplete_results:0
+   }});
+  }
   const learners=await publicationRoster(sid,yearId,termId,levelIds,classIds);
   const reports=await publicationReportPreview(sid,learners,yearId,termId);
   const previewLearners=learners.map((learner,index)=>({...learner,result:reports[index]}));
@@ -607,6 +883,7 @@ router.get('/:schoolId/publication-preview',schoolBoundary,roles('SCHOOL_ADMIN',
     already_published:duplicateCount,
     results_ready:reports.filter((r,index)=>r?.ready&&!learners[index].previously_published).length,
     results_unavailable:reports.filter(r=>!r?.ready).length,
+    incomplete_results:reports.filter((r,index)=>r?.ready&&!learners[index].previously_published&&(r.incomplete_subjects||[]).length).length,
     results_already_published:reports.filter((r,index)=>r?.ready&&learners[index].previously_published).length
    }
   });
@@ -712,9 +989,10 @@ router.get('/:schoolId/result-publications',schoolBoundary,roles('SCHOOL_ADMIN',
  try{
   const sid=req.params.schoolId,yearId=String(req.query.academic_year_id||''),termId=String(req.query.term_id||'');
   await ensureResultsCentreSchema();
+  await ensureControlledReleaseSchema();
   const rows=await db.query(`
    SELECT p.id,p.academic_year_id,p.term_id,p.audience_scope,p.level_ids,p.class_ids,
-     p.status,p.learner_count,p.created_at,
+     p.status,p.learner_count,p.created_at,p.released_at,p.released_by,p.override_reason,
      CONCAT_WS(' ',u.first_name,u.last_name) created_by_name,
      COUNT(DISTINCT r.id)::int published_learners,
      COUNT(m.id)::int sms_total,
@@ -741,6 +1019,7 @@ router.get('/:schoolId/result-publication-classes',schoolBoundary,roles('SCHOOL_
   const sid=req.params.schoolId,yearId=String(req.query.academic_year_id||''),termId=String(req.query.term_id||''),assessmentId=String(req.query.assessment_id||'');
   await ensureResultsCentreSchema();
   await ensurePublicationLifecycleSchema();
+  await ensureControlledReleaseSchema();
   await ensureAssessmentPublishSchema();
   await validatePublicationScope(sid,yearId,termId,[],[]);
   const includeArchived=String(req.query.include_archived||'')==='true';
@@ -761,8 +1040,11 @@ router.get('/:schoolId/result-publication-classes',schoolBoundary,roles('SCHOOL_
       AND COALESCE(l.is_active,true)=true
     GROUP BY e.class_id
    ), publication_stats AS (
-    SELECT r.class_id,COUNT(DISTINCT r.learner_id)::int published_learners,
+    SELECT r.class_id,COUNT(DISTINCT r.learner_id) FILTER(WHERE p.status='PUBLISHED')::int published_learners,
+      COUNT(DISTINCT r.learner_id) FILTER(WHERE p.status='STAGED')::int staged_learners,
       COUNT(DISTINCT p.id)::int publication_count,
+      COUNT(DISTINCT p.id) FILTER(WHERE p.status='STAGED')::int staged_publications,
+      COUNT(DISTINCT p.id) FILTER(WHERE p.status='PUBLISHED')::int released_publications,
       COUNT(DISTINCT m.id) FILTER(WHERE m.status='SENT')::int sms_sent,
       COUNT(DISTINCT m.id) FILTER(WHERE m.status='FAILED')::int sms_failed,
       COUNT(DISTINCT m.id) FILTER(WHERE m.status='QUEUED')::int sms_queued,
@@ -780,7 +1062,10 @@ router.get('/:schoolId/result-publication-classes',schoolBoundary,roles('SCHOOL_
    SELECT c.id class_id,c.name class_name,c.stream,lv.name level_name,
      COALESCE(roster.learners,0)::int learners,
      COALESCE(stats.published_learners,0)::int published_learners,
+     COALESCE(stats.staged_learners,0)::int staged_learners,
      COALESCE(stats.publication_count,0)::int publication_count,
+     COALESCE(stats.staged_publications,0)::int staged_publications,
+     COALESCE(stats.released_publications,0)::int released_publications,
      COALESCE(stats.sms_sent,0)::int sms_sent,
      COALESCE(stats.sms_failed,0)::int sms_failed,
      COALESCE(stats.sms_queued,0)::int sms_queued,
@@ -794,7 +1079,7 @@ router.get('/:schoolId/result-publication-classes',schoolBoundary,roles('SCHOOL_
    ORDER BY lv.sort_order,c.name,c.stream
   `,[sid,yearId,termId,assessmentId||null,includeArchived]);
   const publications=await db.query(`
-   SELECT c.id class_id,p.id,p.assessment_id,a.name assessment_name,p.status,p.archived_at,
+   SELECT c.id class_id,p.id,p.assessment_id,a.name assessment_name,p.status,p.archived_at,p.released_at,
      p.created_at,CONCAT_WS(' ',u.first_name,u.last_name) created_by_name,
      COUNT(DISTINCT r.id)::int learner_count,
      COUNT(DISTINCT m.id) FILTER(WHERE m.status='SENT')::int sms_sent,
@@ -824,7 +1109,8 @@ router.get('/:schoolId/result-publication-classes',schoolBoundary,roles('SCHOOL_
    sms_delivery:smsDeliveryConfiguration(),
    summary:{
     classes:list.length,
-    classes_published:list.filter(c=>Number(c.publication_count)>0).length,
+    classes_published:list.filter(c=>Number(c.released_publications)>0).length,
+    classes_staged:list.filter(c=>Number(c.staged_publications)>0).length,
     learners_published:list.reduce((sum,c)=>sum+Number(c.published_learners||0),0),
     sms_sent:list.reduce((sum,c)=>sum+Number(c.sms_sent||0),0),
     sms_failed:list.reduce((sum,c)=>sum+Number(c.sms_failed||0),0),
@@ -840,29 +1126,49 @@ router.post('/:schoolId/result-publications',schoolBoundary,roles('SCHOOL_ADMIN'
   const yearId=String(b.academic_year_id||''),termId=String(b.term_id||'');
   const levelIds=publicationIds(b.level_ids),classIds=publicationIds(b.class_ids);
   await ensureResultsCentreSchema();
+  await ensureAssessmentPublishSchema();
+  await ensureControlledReleaseSchema();
   await validatePublicationScope(sid,yearId,termId,levelIds,classIds);
-  const learners=await publicationRoster(sid,yearId,termId,levelIds,classIds),prepared=[],skipped=[];
+  const requestedIds=publicationIds(b.learner_ids);
+  if(!requestedIds.length||requestedIds.length>500)
+   return res.status(400).json({error:'Select between 1 and 500 learners from the preview before staging results.'});
+  if(new Set(requestedIds).size!==requestedIds.length)
+   return res.status(400).json({error:'A learner was selected more than once.'});
+  const roster=await publicationRoster(sid,yearId,termId,levelIds,classIds);
+  const rosterById=new Map(roster.map(learner=>[String(learner.learner_id),learner]));
+  const outsideScope=requestedIds.filter(id=>!rosterById.has(id));
+  if(outsideScope.length)return res.status(400).json({error:'One or more selected learners are outside the chosen school, year or class audience.'});
+  const learners=requestedIds.map(id=>rosterById.get(id)),prepared=[],unavailable=[],incomplete=[],skipped=[];
   for(const learner of learners){
    const exists=await db.query(`
     SELECT 1 FROM result_publication_records
-    WHERE school_id=$1 AND learner_id=$2 AND academic_year_id=$3 AND term_id=$4 LIMIT 1
+    WHERE school_id=$1 AND learner_id=$2 AND academic_year_id=$3 AND term_id=$4
+      AND assessment_id IS NULL LIMIT 1
    `,[sid,learner.learner_id,yearId,termId]);
-   if(exists.rowCount){skipped.push({learner_id:learner.learner_id,reason:'Results have already been published for this learner and term.'});continue;}
+   if(exists.rowCount){unavailable.push({learner_id:learner.learner_id,reason:'A term result is already staged or published for this learner.'});continue;}
    let report;
    try{report=await buildTermReport(sid,learner.learner_id,yearId,termId);}
-   catch(e){skipped.push({learner_id:learner.learner_id,reason:`Result preparation failed: ${e.message}`});continue;}
-   if(!hasPublishableResults(report)){skipped.push({learner_id:learner.learner_id,reason:'No saved subject marks are available to publish.'});continue;}
+   catch(e){unavailable.push({learner_id:learner.learner_id,reason:`Official result preparation failed: ${e.message}`});continue;}
+   if(!hasPublishableResults(report)){unavailable.push({learner_id:learner.learner_id,reason:'No official saved subject results are available.'});continue;}
+   const missingSubjects=incompleteResultSubjects(report);
+   if(missingSubjects.length)incomplete.push({learner_id:learner.learner_id,missing_subjects:missingSubjects});
    prepared.push({learner,report});
   }
-  if(!prepared.length)return res.status(409).json({error:'No new learner results are ready to publish for this audience.',skipped:skipped.length});
+  if(unavailable.length)return res.status(409).json({error:'One or more selected learners have no new official result available. No results were staged.',unavailable});
+  const overrideReason=String(b.override_reason||'').trim();
+  if(incomplete.length&&(b.allow_incomplete!==true||overrideReason.length<5))
+   return res.status(409).json({error:'Some selected results are incomplete. Review the missing subjects and provide an explicit reason before staging them.',incomplete_learners:incomplete,override_required:true});
+  if(overrideReason.length>500)return res.status(400).json({error:'The incomplete-result override reason must be 500 characters or fewer.'});
+  if(b.allow_incomplete===true&&!overrideReason)return res.status(400).json({error:'An override reason is required when allowing incomplete results.'});
+  if(!prepared.length)return res.status(409).json({error:'No selected learner results are ready to stage.'});
   client=await db.pool.connect();
   await client.query('BEGIN');
   const publication=(await client.query(`
    INSERT INTO result_publications(
-    school_id,academic_year_id,term_id,audience_scope,level_ids,class_ids,learner_count,created_by
-   ) VALUES($1,$2,$3,$4,$5::uuid[],$6::uuid[],$7,$8)
-   RETURNING id,school_id,academic_year_id,term_id,audience_scope,level_ids,class_ids,status,learner_count,created_at
-  `,[sid,yearId,termId,levelIds.length||classIds.length?'SELECTED':'WHOLE_SCHOOL',levelIds,classIds,prepared.length,req.user.user_id])).rows[0];
+    school_id,academic_year_id,term_id,audience_scope,level_ids,class_ids,learner_count,created_by,status,override_reason
+   ) VALUES($1,$2,$3,$4,$5::uuid[],$6::uuid[],$7,$8,'STAGED',$9)
+   RETURNING id,school_id,academic_year_id,term_id,audience_scope,level_ids,class_ids,status,learner_count,created_at,override_reason
+  `,[sid,yearId,termId,levelIds.length||classIds.length?'SELECTED':'WHOLE_SCHOOL',levelIds,classIds,prepared.length,req.user.user_id,overrideReason||null])).rows[0];
   let published=0;
   for(const item of prepared){
    const inserted=await client.query(`
@@ -875,13 +1181,16 @@ router.post('/:schoolId/result-publications',schoolBoundary,roles('SCHOOL_ADMIN'
    published+=inserted.rowCount;
    if(!inserted.rowCount)skipped.push({learner_id:item.learner.learner_id,reason:'Results were published by another request before this publication completed.'});
   }
-  if(!published){await client.query('ROLLBACK');return res.status(409).json({error:'Results have already been published for all learners in this audience.',skipped:skipped.length});}
+  if(!published){await client.query('ROLLBACK');return res.status(409).json({error:'A concurrent request staged these learners first. Refresh the preview before continuing.'});}
   await client.query('UPDATE result_publications SET learner_count=$2 WHERE id=$1',[publication.id,published]);
+  await client.query(`INSERT INTO audit_log(school_id,user_id,action,entity_type,entity_id,details)
+   VALUES($1,$2,'RESULT_PUBLICATION_STAGED','result_publication',$3,$4::jsonb)`,
+   [sid,req.user.user_id,publication.id,JSON.stringify({learners:published,incomplete_learners:incomplete.length,override_reason:overrideReason||null})]);
   await client.query('COMMIT');
   res.status(201).json({
    publication:{...publication,learner_count:published},published,skipped:skipped.length,
    sms_sent:0,sms_queued:0,sms_failed:0,
-   message:'Results are published and saved. Parent SMS has not been sent; use Send notifications when ready.'
+   message:'Results are staged for review. They are not released to parents and no SMS has been sent.'
   });
  }catch(e){
   if(client)try{await client.query('ROLLBACK')}catch(rollbackError){
@@ -896,6 +1205,7 @@ router.get('/:schoolId/result-publications/:publicationId',schoolBoundary,roles(
   const sid=req.params.schoolId,publicationId=req.params.publicationId;
   await ensureResultsCentreSchema();
   await ensurePublicationLifecycleSchema();
+  await ensureControlledReleaseSchema();
   const publication=(await db.query(`
    SELECT p.*,a.name assessment_name,CONCAT_WS(' ',u.first_name,u.last_name) created_by_name
    FROM result_publications p LEFT JOIN users u ON u.id=p.created_by
@@ -917,21 +1227,79 @@ router.get('/:schoolId/result-publications/:publicationId',schoolBoundary,roles(
    SELECT m.id,m.result_publication_record_id,m.parent_guardian_id,
      COALESCE(NULLIF(CONCAT_WS(' ',pg.first_name,pg.last_name),''),'Additional recipient') parent_name,
      COALESCE(m.recipient_phone,pg.phone) phone,
-     m.status,m.provider,m.failure_reason,m.created_at,m.sent_at
+     m.status,m.provider,m.failure_reason,m.created_at,m.sent_at,m.recipient_consent_confirmed
    FROM communication_messages m
-   LEFT JOIN parent_guardians pg ON pg.id=m.parent_guardian_id
+   LEFT JOIN parent_guardians pg ON pg.id=m.parent_guardian_id AND pg.school_id=m.school_id
    WHERE m.result_publication_id=$1 AND m.school_id=$2 AND m.message_type='PUBLISHED_RESULTS'
    ORDER BY m.created_at,m.id
   `,[publicationId,sid]);
+  const attempts=await db.query(`
+   SELECT a.id,a.communication_message_id,a.attempt_no,a.attempt_type,a.status,a.provider,
+    a.provider_message_id,a.failure_reason,a.resend_reason,a.attempted_by,a.started_at,a.completed_at,
+    CONCAT_WS(' ',u.first_name,u.last_name) attempted_by_name
+   FROM communication_message_attempts a LEFT JOIN users u ON u.id=a.attempted_by
+   WHERE a.school_id=$1 AND a.communication_message_id=ANY($2::uuid[])
+   ORDER BY a.communication_message_id,a.attempt_no
+  `,[sid,messages.rows.map(message=>message.id)]);
+  const available=await db.query(`
+   SELECT r.id result_publication_record_id,pg.id parent_guardian_id,
+    CONCAT_WS(' ',pg.first_name,pg.last_name) parent_name,pg.phone,
+    COALESCE(pg.is_active,false) is_active,COALESCE(pg.sms_enabled,false) sms_enabled,
+    COALESCE(pg.communication_consent,false) communication_consent,
+    EXISTS(SELECT 1 FROM communication_messages m WHERE m.result_publication_record_id=r.id
+      AND m.parent_guardian_id=pg.id AND m.message_type='PUBLISHED_RESULTS') already_notified
+   FROM result_publication_records r
+   JOIN learner_guardians lg ON lg.learner_id=r.learner_id
+   JOIN parent_guardians pg ON pg.id=lg.parent_guardian_id AND pg.school_id=r.school_id
+   WHERE r.publication_id=$1 AND r.school_id=$2
+   ORDER BY r.created_at,lg.is_primary DESC,pg.last_name,pg.first_name
+  `,[publicationId,sid]);
+  const attemptsByMessage=new Map(),recipientsByRecord=new Map();
+  for(const attempt of attempts.rows){
+   const list=attemptsByMessage.get(attempt.communication_message_id)||[];
+   list.push(attempt);attemptsByMessage.set(attempt.communication_message_id,list);
+  }
+  for(const recipient of available.rows){
+   const list=recipientsByRecord.get(recipient.result_publication_record_id)||[];
+   const eligible=recipient.is_active&&recipient.sms_enabled&&recipient.communication_consent&&String(recipient.phone||'').trim();
+   list.push({...recipient,eligible:Boolean(eligible)});
+   recipientsByRecord.set(recipient.result_publication_record_id,list);
+  }
   const byRecord=new Map();
   for(const message of messages.rows){
    const list=byRecord.get(message.result_publication_record_id)||[];
-   list.push(message);byRecord.set(message.result_publication_record_id,list);
+   list.push({...message,attempts:attemptsByMessage.get(message.id)||[]});byRecord.set(message.result_publication_record_id,list);
   }
   res.json({publication,records:records.rows.map(record=>({
-   ...record,notifications:byRecord.get(record.id)||[]
-  })),notifications:messages.rows});
+   ...record,notifications:byRecord.get(record.id)||[],
+   available_recipients:recipientsByRecord.get(record.id)||[]
+  })),notifications:messages.rows.map(message=>({...message,attempts:attemptsByMessage.get(message.id)||[]}))});
  }catch(e){res.status(e.status||400).json({error:e.message})}
+});
+router.post('/:schoolId/result-publications/:publicationId/release',schoolBoundary,roles('SCHOOL_ADMIN','ADMIN'),async(req,res)=>{
+ let client;
+ try{
+  const sid=req.params.schoolId,id=req.params.publicationId;
+  await ensureResultsCentreSchema();
+  await ensureControlledReleaseSchema();
+  client=await db.pool.connect();
+  await client.query('BEGIN');
+  const current=(await client.query('SELECT id,status FROM result_publications WHERE id=$1 AND school_id=$2 FOR UPDATE',[id,sid])).rows[0];
+  if(!current)throw Object.assign(new Error('Publication not found.'),{status:404});
+  if(current.status!=='STAGED')throw Object.assign(new Error(current.status==='PUBLISHED'?'This publication has already been released.':'This publication cannot be released in its current state.'),{status:409});
+  const publication=(await client.query(`UPDATE result_publications
+   SET status='PUBLISHED',released_at=now(),released_by=$3
+   WHERE id=$1 AND school_id=$2 AND status='STAGED'
+   RETURNING id,status,released_at,released_by`,[id,sid,req.user.user_id])).rows[0];
+  await client.query(`INSERT INTO audit_log(school_id,user_id,action,entity_type,entity_id,details)
+   VALUES($1,$2,'RESULT_PUBLICATION_RELEASED','result_publication',$3,'{}'::jsonb)`,
+   [sid,req.user.user_id,id]);
+  await client.query('COMMIT');
+  res.json({publication,message:'Results released to parents. No SMS was sent; select recipients and send notifications separately.'});
+ }catch(e){
+  if(client)try{await client.query('ROLLBACK')}catch(rollbackError){console.error('Failed to roll back result release:',rollbackError);}
+  res.status(e.status||400).json({error:e.message});
+ }finally{client?.release();}
 });
 router.patch('/:schoolId/result-publications/:publicationId/archive',schoolBoundary,roles('SCHOOL_ADMIN','ADMIN'),async(req,res)=>{
  try{
@@ -1019,12 +1387,32 @@ router.post('/:schoolId/result-publications/:publicationId/notifications',school
    'SELECT * FROM result_publications WHERE id=$1 AND school_id=$2',[publicationId,sid]
   )).rows[0];
   if(!publication)return res.status(404).json({error:'Publication not found.'});
-  if(publication.status!=='PUBLISHED')return res.status(409).json({error:'This publication was withdrawn; parent notifications cannot be sent or retried.'});
+  if(publication.status!=='PUBLISHED')return res.status(409).json({error:publication.status==='STAGED'?'Release this staged publication before sending parent notifications.':'This publication was withdrawn; parent notifications cannot be sent or retried.'});
   const deliveryConfiguration=smsDeliveryConfiguration();
   if(!deliveryConfiguration.configured)
    return res.status(503).json({error:deliveryConfiguration.provider==='INFOBIP'
     ?'Infobip is not fully configured. Set its HTTPS base URL and API key; in trial mode, add your verified recipient numbers to SMS_INFOBIP_TRIAL_RECIPIENTS.'
     :'SMS delivery is not configured. Add provider credentials to the server before sending notifications.'});
+  const retryFailedOnly=req.body?.retry_failed_only===true;
+  const notificationId=String(req.body?.notification_id||'');
+  const resend=req.body?.resend===true;
+  if(notificationId&&resend){
+   const resendReason=String(req.body?.resend_reason||'').trim();
+   if(resendReason.length<5||resendReason.length>500)
+    return res.status(400).json({error:'Provide a resend reason between 5 and 500 characters.'});
+  }else if(notificationId&&!retryFailedOnly)
+   return res.status(400).json({error:'Set retry_failed_only to true to retry one failed notification, or provide an explicit resend reason.'});
+  if(retryFailedOnly&&!notificationId)
+   return res.status(400).json({error:'Select one failed notification to retry.'});
+  if(req.body?.recipient_phone===undefined&&!notificationId){
+   const selections=req.body?.recipient_selections;
+   const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+   if(!Array.isArray(selections)||!selections.length||selections.length>1000||
+      selections.some(item=>!uuid.test(String(item?.record_id||''))||!uuid.test(String(item?.parent_guardian_id||''))))
+    return res.status(400).json({error:'Select at least one valid learner and consenting guardian from the publication details.'});
+   const keys=selections.map(item=>`${item.record_id}:${item.parent_guardian_id}`);
+   if(new Set(keys).size!==keys.length)return res.status(400).json({error:'A guardian notification was selected more than once.'});
+  }
   if(req.body?.recipient_phone!==undefined){
    const recipientPhone=normalizePublicationRecipientPhone(req.body.recipient_phone);
    const recordId=String(req.body?.record_id||'');
@@ -1058,6 +1446,7 @@ router.post('/:schoolId/result-publications/:publicationId/notifications',school
    if(deliveryConfiguration.provider==='INFOBIP'&&trial.trialMode&&
       !trial.recipients.some(phone=>normalizePublicationRecipientPhone(phone)===recipientPhone))
     return res.status(400).json({error:'This number is not in the configured Infobip trial verified-number list.'});
+   let attemptType='INITIAL';
    let messageRow=(await db.query(`
     INSERT INTO communication_messages(
      school_id,learner_id,recipient_phone,recipient_consent_confirmed,channel,message_type,body,status,provider,
@@ -1073,6 +1462,7 @@ router.post('/:schoolId/result-publications/:publicationId/notifications',school
        AND message_type='PUBLISHED_RESULTS' LIMIT 1
     `,[record.id,recipientPhone])).rows[0];
     if(existing?.status==='FAILED'){
+     attemptType='RETRY';
      messageRow=(await db.query(`
       UPDATE communication_messages SET status='SENDING',body=$3,failure_reason=NULL,
        provider=COALESCE(NULLIF($4,''),provider),recipient_consent_confirmed=true
@@ -1082,6 +1472,7 @@ router.post('/:schoolId/result-publications/:publicationId/notifications',school
     }
     if(!messageRow)return res.status(409).json({error:'A notification to this number already exists for this learner and publication.'});
    }
+   const attempt=await startNotificationAttempt(sid,messageRow.id,req.user.user_id,attemptType,process.env.SMS_PROVIDER||'UNCONFIGURED');
    let status='QUEUED',provider=process.env.SMS_PROVIDER||'UNCONFIGURED',failure=null,providerMessageId=null;
    try{
     const delivery=await deliverSms({phone:recipientPhone,message,school_id:sid,learner_id:record.learner_id});
@@ -1093,33 +1484,42 @@ router.post('/:schoolId/result-publications/:publicationId/notifications',school
      sent_at=CASE WHEN $2 IN ('SENT','QUEUED') THEN now() ELSE NULL END
     WHERE id=$1
    `,[messageRow.id,status,provider,failure,providerMessageId]);
+   await finishNotificationAttempt(sid,attempt.id,{status,provider,providerMessageId,failure});
    return res.json({
     publication_id:publicationId,learner_id:record.learner_id,phone:recipientPhone,
     sent:status==='SENT'?1:0,queued:status==='QUEUED'?1:0,failed:status==='FAILED'?1:0,skipped:0,
     message:failure||'Result notification attempted for the selected learner.'
    });
   }
-  const retryFailedOnly=req.body?.retry_failed_only===true;
-  const notificationId=String(req.body?.notification_id||'');
-  if(notificationId&&!retryFailedOnly)
-   return res.status(400).json({error:'Set retry_failed_only to true to retry one notification.'});
+  let notificationTarget=null;
   if(notificationId){
-   const target=(await db.query(`
-    SELECT status,recipient_phone,learner_id,body FROM communication_messages
-    WHERE id=$1 AND result_publication_id=$2 AND school_id=$3 AND message_type='PUBLISHED_RESULTS'
+   notificationTarget=(await db.query(`
+    SELECT m.status,COALESCE(m.recipient_phone,pg.phone) recipient_phone,m.learner_id,
+     m.parent_guardian_id,m.result_publication_record_id,m.body,
+     COALESCE(pg.is_active,false) parent_active,COALESCE(pg.sms_enabled,false) sms_enabled,
+     COALESCE(pg.communication_consent,false) communication_consent
+    FROM communication_messages m
+    LEFT JOIN parent_guardians pg ON pg.id=m.parent_guardian_id AND pg.school_id=m.school_id
+    WHERE m.id=$1 AND m.result_publication_id=$2 AND m.school_id=$3 AND m.message_type='PUBLISHED_RESULTS'
    `,[notificationId,publicationId,sid])).rows[0];
-   if(!target)return res.status(404).json({error:'Notification not found for this publication.'});
-   if(target.status!=='FAILED')return res.status(409).json({error:'Only failed notifications can be retried.'});
-   if(target.recipient_phone){
+   if(!notificationTarget)return res.status(404).json({error:'Notification not found for this publication.'});
+   if(resend){
+    if(!['SENT','FAILED'].includes(notificationTarget.status))return res.status(409).json({error:'Only completed or failed notifications can be explicitly resent.'});
+   }else if(notificationTarget.status!=='FAILED')return res.status(409).json({error:'Only failed notifications can be retried.'});
+   if(notificationTarget.parent_guardian_id&&(!notificationTarget.parent_active||!notificationTarget.sms_enabled||!notificationTarget.communication_consent))
+    return res.status(409).json({error:'This guardian is no longer active or has withdrawn SMS consent. No notification was sent.'});
+   if(!notificationTarget.recipient_phone)return res.status(409).json({error:'This notification no longer has a deliverable phone number.'});
+   if(notificationTarget.recipient_phone){
     const claimed=(await db.query(`
      UPDATE communication_messages SET status='SENDING',failure_reason=NULL,
       provider=COALESCE(NULLIF($2,''),provider)
-     WHERE id=$1 AND status='FAILED' RETURNING id
-    `,[notificationId,process.env.SMS_PROVIDER||'UNCONFIGURED'])).rows[0];
+     WHERE id=$1 AND status=$3 RETURNING id
+    `,[notificationId,process.env.SMS_PROVIDER||'UNCONFIGURED',notificationTarget.status])).rows[0];
     if(!claimed)return res.status(409).json({error:'This notification is already being retried or is no longer failed.'});
+    const attempt=await startNotificationAttempt(sid,notificationId,req.user.user_id,resend?'RESEND':'RETRY',process.env.SMS_PROVIDER||'UNCONFIGURED',resend?String(req.body.resend_reason).trim():null);
     let status='QUEUED',provider=process.env.SMS_PROVIDER||'UNCONFIGURED',failure=null,providerMessageId=null;
     try{
-     const delivery=await deliverSms({phone:target.recipient_phone,message:target.body,school_id:sid,learner_id:target.learner_id});
+     const delivery=await deliverSms({phone:notificationTarget.recipient_phone,message:notificationTarget.body,school_id:sid,learner_id:notificationTarget.learner_id});
      status=delivery.status;provider=delivery.provider||provider;providerMessageId=delivery.providerMessageId||null;
     }catch(e){status='FAILED';failure=e.message;}
     await db.query(`
@@ -1127,28 +1527,58 @@ router.post('/:schoolId/result-publications/:publicationId/notifications',school
       provider_message_id=COALESCE($5,provider_message_id),
       sent_at=CASE WHEN $2 IN ('SENT','QUEUED') THEN now() ELSE NULL END WHERE id=$1
     `,[notificationId,status,provider,failure,providerMessageId]);
+    await finishNotificationAttempt(sid,attempt.id,{status,provider,providerMessageId,failure});
     return res.json({
-     publication_id:publicationId,phone:target.recipient_phone,
+     publication_id:publicationId,phone:notificationTarget.recipient_phone,
      sent:status==='SENT'?1:0,queued:status==='QUEUED'?1:0,failed:status==='FAILED'?1:0,skipped:0,
-     message:failure||'Failed additional-recipient notification retry completed.'
+     attempt_no:attempt.attempt_no,message:failure||(resend?'Notification resend completed.':'Failed notification retry completed.')
     });
    }
   }
+  let selectedRecipients=[];
+  if(!notificationId){
+   const selections=req.body.recipient_selections;
+   const valid=await db.query(`
+    SELECT r.id record_id,pg.id parent_guardian_id,pg.phone,
+     COALESCE(pg.is_active,false) is_active,COALESCE(pg.sms_enabled,false) sms_enabled,
+     COALESCE(pg.communication_consent,false) communication_consent
+    FROM unnest($3::uuid[],$4::uuid[]) AS selection(record_id,parent_guardian_id)
+    JOIN result_publication_records r ON r.id=selection.record_id
+      AND r.publication_id=$1 AND r.school_id=$2
+    JOIN learner_guardians lg ON lg.learner_id=r.learner_id
+      AND lg.parent_guardian_id=selection.parent_guardian_id
+    JOIN parent_guardians pg ON pg.id=lg.parent_guardian_id AND pg.school_id=$2
+   `,[publicationId,sid,selections.map(item=>String(item.record_id)),selections.map(item=>String(item.parent_guardian_id))]);
+   if(valid.rows.length!==selections.length)return res.status(400).json({error:'One or more selected guardians are not linked to the selected publication learners.'});
+   const ineligible=valid.rows.filter(row=>!row.is_active||!row.sms_enabled||!row.communication_consent||!String(row.phone||'').trim());
+   if(ineligible.length)return res.status(409).json({error:'A selected guardian is no longer active, has no phone, or has not consented to SMS. Refresh the publication details.'});
+   selectedRecipients=valid.rows;
+  }
   const records=(await db.query(`
    SELECT id,learner_id,result_snapshot FROM result_publication_records
-   WHERE publication_id=$1 AND school_id=$2 ORDER BY created_at,id
-  `,[publicationId,sid])).rows;
+   WHERE publication_id=$1 AND school_id=$2
+    AND ($3::uuid IS NULL OR id=$3)
+   ORDER BY created_at,id
+  `,[publicationId,sid,notificationId?notificationTarget.result_publication_record_id||null:null])).rows;
+  const selectedByRecord=new Map();
+  for(const recipient of selectedRecipients){
+   const list=selectedByRecord.get(recipient.record_id)||[];
+   list.push(recipient);selectedByRecord.set(recipient.record_id,list);
+  }
   let sent=0,queued=0,failed=0,skipped=0;
   const details=[];
   for(const record of records){
-   const guardians=(await db.query(`
-    SELECT pg.id,pg.first_name,pg.last_name,pg.phone
-    FROM parent_guardians pg JOIN learner_guardians lg ON lg.parent_guardian_id=pg.id
-    WHERE pg.school_id=$1 AND lg.learner_id=$2
-      AND COALESCE(pg.is_active,false)=true AND COALESCE(pg.sms_enabled,false)=true
-      AND COALESCE(pg.communication_consent,false)=true AND COALESCE(trim(pg.phone),'')<>''
-   `,[sid,record.learner_id])).rows;
-   if(!guardians.length){skipped++;continue;}
+   const guardians=notificationId&&notificationTarget.parent_guardian_id
+    ?(await db.query(`
+     SELECT pg.id,pg.first_name,pg.last_name,pg.phone,pg.is_active is_active,
+      pg.sms_enabled sms_enabled,pg.communication_consent communication_consent
+     FROM parent_guardians pg
+     WHERE pg.school_id=$1 AND pg.id=$2
+    `,[sid,notificationTarget.parent_guardian_id])).rows
+    :(selectedByRecord.get(record.id)||[]);
+   if(!notificationId&&!guardians.length)continue;
+   const eligibleGuardians=notificationId?guardians:(guardians.filter(guardian=>guardian.is_active&&guardian.sms_enabled&&guardian.communication_consent&&String(guardian.phone||'').trim()));
+   if(!eligibleGuardians.length){skipped++;continue;}
    const report=record.result_snapshot||{},learnerName=report.learner_name||'Learner';
    const assessmentName=report.assessment_name?String(report.assessment_name):'';
    const marksSummary=assessmentName&&Array.isArray(report.subjects)?report.subjects.map(x=>`${x.subject_name}:${x.percent==null?'—':Number(x.percent).toFixed(1)+'%'}`).join(', '):'';
@@ -1159,30 +1589,13 @@ router.post('/:schoolId/result-publications/:publicationId/notifications',school
     .replaceAll('{learner}',learnerName)
     .replaceAll('{average}',report.overall_average==null?'—':Number(report.overall_average).toFixed(2))
     .replaceAll('{grade}',report.overall_grade||'—');
-   for(const guardian of guardians){
+   for(const guardian of eligibleGuardians){
     const trial=infobipTrialConfiguration();
     if(deliveryConfiguration.provider==='INFOBIP'&&trial.trialMode&&
        !trial.recipients.includes(normalizedPhone(guardian.phone))){
-     const existing=(await db.query(`
-      SELECT id,status FROM communication_messages
-      WHERE result_publication_record_id=$1 AND parent_guardian_id=$2
-        AND message_type='PUBLISHED_RESULTS' LIMIT 1
-     `,[record.id,guardian.id])).rows[0];
-     if(existing?.status==='SENT'||existing?.status==='SENDING'||existing?.status==='QUEUED'){skipped++;continue;}
-     if(existing)await db.query(`
-      UPDATE communication_messages SET status='SKIPPED',failure_reason=$2
-      WHERE id=$1
-     `,[existing.id,'Not sent: recipient is not in the configured Infobip trial verified-number list.']);
-     else await db.query(`
-      INSERT INTO communication_messages(
-       school_id,learner_id,parent_guardian_id,channel,message_type,body,status,provider,
-       failure_reason,created_by,academic_year_id,term_id,result_publication_id,result_publication_record_id
-      ) VALUES($1,$2,$3,'SMS','PUBLISHED_RESULTS',$4,'SKIPPED','INFOBIP',$5,$6,$7,$8,$9,$10)
-      ON CONFLICT DO NOTHING
-     `,[sid,record.learner_id,guardian.id,message,
-       'Not sent: recipient is not in the configured Infobip trial verified-number list.',
-       req.user.user_id,publication.academic_year_id,publication.term_id,publication.id,record.id]);
-     skipped++;continue;
+      skipped++;
+      details.push({learner_id:record.learner_id,learner:learnerName,parent:guardian.name||`${guardian.first_name||''} ${guardian.last_name||''}`.trim(),phone:guardian.phone,status:'SKIPPED',reason:'Recipient is not in the configured Infobip trial verified-number list.'});
+      continue;
     }
     let existing=(await db.query(`
      SELECT id,status FROM communication_messages
@@ -1190,7 +1603,8 @@ router.post('/:schoolId/result-publications/:publicationId/notifications',school
        AND message_type='PUBLISHED_RESULTS' LIMIT 1
     `,[record.id,guardian.id])).rows[0];
     if(notificationId&&existing?.id!==notificationId){skipped++;continue;}
-    if(['SENT','SENDING','QUEUED'].includes(existing?.status)||(retryFailedOnly&&existing?.status!=='FAILED')){skipped++;continue;}
+    if(notificationId&&(!retryFailedOnly||existing?.status!=='FAILED')){skipped++;continue;}
+    if(!notificationId&&existing){skipped++;continue;}
     let messageId=existing?.id;
     if(!existing){
      const pubAssessmentId=publication.assessment_id||null;
@@ -1204,14 +1618,8 @@ router.post('/:schoolId/result-publications/:publicationId/notifications',school
        req.user.user_id,publication.academic_year_id,publication.term_id,publication.id,record.id,...(pubAssessmentId?[pubAssessmentId]:[])]);
      messageId=inserted.rows[0]?.id;
      if(!messageId){skipped++;continue;}
-    }else{
-     const claimed=await db.query(`
-      UPDATE communication_messages SET status='SENDING',body=$2,failure_reason=NULL,
-       provider=COALESCE(NULLIF($3,''),provider)
-       WHERE id=$1 AND status IN ('FAILED','QUEUED','SKIPPED') RETURNING id
-     `,[existing.id,message,process.env.SMS_PROVIDER||'UNCONFIGURED']);
-     if(!claimed.rowCount){skipped++;continue;}
     }
+    const attempt=await startNotificationAttempt(sid,messageId,req.user.user_id,'INITIAL',process.env.SMS_PROVIDER||'UNCONFIGURED');
     let status='QUEUED',provider=process.env.SMS_PROVIDER||'UNCONFIGURED',failure=null,providerMessageId=null;
     try{
      const delivery=await deliverSms({phone:guardian.phone,message,school_id:sid,learner_id:record.learner_id});
@@ -1222,6 +1630,7 @@ router.post('/:schoolId/result-publications/:publicationId/notifications',school
        provider_message_id=COALESCE($5,provider_message_id),
        sent_at=CASE WHEN $2 IN ('SENT','QUEUED') THEN now() ELSE NULL END WHERE id=$1
     `,[messageId,status,provider,failure,providerMessageId]);
+    await finishNotificationAttempt(sid,attempt.id,{status,provider,providerMessageId,failure});
     if(status==='SENT')sent++;else if(status==='QUEUED')queued++;else failed++;
     details.push({
      learner_id:record.learner_id,learner:learnerName,
@@ -1247,6 +1656,7 @@ router.get('/:schoolId/publication-class-overview',schoolBoundary,roles('SCHOOL_
   const assessmentId=String(req.query.assessment_id||assessmentIds[0]||'');
   if(assessmentId&&!assessmentIds.includes(assessmentId))assessmentIds.unshift(assessmentId);
   await ensureResultsCentreSchema();
+  await ensureControlledReleaseSchema();
   await validatePublicationScope(sid,yearId,termId,[],[]);
   if(assessmentIds.length){
    await ensureAssessmentPublishSchema();
@@ -1258,7 +1668,8 @@ router.get('/:schoolId/publication-class-overview',schoolBoundary,roles('SCHOOL_
      COUNT(DISTINCT l.id)::int learners,
      COUNT(DISTINCT m.learner_id)::int learners_with_results,
      1::int assessments_used,
-     COUNT(DISTINCT pgr.learner_id)::int results_published,
+     COUNT(DISTINCT pgr.learner_id) FILTER(WHERE rp.status='PUBLISHED')::int results_published,
+     COUNT(DISTINCT pgr.learner_id) FILTER(WHERE rp.status='STAGED')::int results_staged,
      COUNT(DISTINCT pg.id)::int eligible_parents
     FROM classes c
     LEFT JOIN school_levels lv ON lv.id=c.school_level_id
@@ -1266,6 +1677,7 @@ router.get('/:schoolId/publication-class-overview',schoolBoundary,roles('SCHOOL_
     LEFT JOIN learners l ON l.id=e.learner_id AND l.school_id=c.school_id AND COALESCE(l.is_active,true)=true
     LEFT JOIN marks m ON m.learner_id=e.learner_id AND m.class_id=c.id AND m.school_id=c.school_id AND m.academic_year_id=e.academic_year_id AND m.term_id=$3 AND m.assessment_id=ANY($4::uuid[]) AND m.mark IS NOT NULL
     LEFT JOIN result_publication_records pgr ON pgr.learner_id=e.learner_id AND pgr.class_id=c.id AND pgr.school_id=c.school_id AND pgr.academic_year_id=e.academic_year_id AND pgr.term_id=$3 AND pgr.assessment_id=$5
+    LEFT JOIN result_publications rp ON rp.id=pgr.publication_id AND rp.school_id=pgr.school_id
     LEFT JOIN learner_guardians lg ON lg.learner_id=e.learner_id
     LEFT JOIN parent_guardians pg ON pg.id=lg.parent_guardian_id AND pg.school_id=c.school_id AND COALESCE(pg.is_active,false)=true AND COALESCE(pg.sms_enabled,false)=true AND COALESCE(pg.communication_consent,false)=true AND COALESCE(trim(pg.phone),'')<>''
     WHERE c.school_id=$1 AND COALESCE(c.is_active,true)=true
@@ -1278,7 +1690,8 @@ router.get('/:schoolId/publication-class-overview',schoolBoundary,roles('SCHOOL_
     COUNT(DISTINCT l.id)::int learners,
     COUNT(DISTINCT m.learner_id)::int learners_with_results,
     COUNT(DISTINCT a.id)::int assessments_used,
-    COUNT(DISTINCT pgr.learner_id)::int results_published,
+    COUNT(DISTINCT pgr.learner_id) FILTER(WHERE rp.status='PUBLISHED')::int results_published,
+    COUNT(DISTINCT pgr.learner_id) FILTER(WHERE rp.status='STAGED')::int results_staged,
     COUNT(DISTINCT pg.id)::int eligible_parents
    FROM classes c
    LEFT JOIN school_levels lv ON lv.id=c.school_level_id
@@ -1286,7 +1699,8 @@ router.get('/:schoolId/publication-class-overview',schoolBoundary,roles('SCHOOL_
    LEFT JOIN learners l ON l.id=e.learner_id AND l.school_id=c.school_id AND COALESCE(l.is_active,true)=true
    LEFT JOIN marks m ON m.learner_id=e.learner_id AND m.school_id=c.school_id AND m.academic_year_id=e.academic_year_id AND m.term_id=$3 AND m.mark IS NOT NULL
    LEFT JOIN assessments a ON a.id=m.assessment_id AND a.school_id=c.school_id
-   LEFT JOIN result_publication_records pgr ON pgr.learner_id=e.learner_id AND pgr.school_id=c.school_id AND pgr.academic_year_id=e.academic_year_id AND pgr.term_id=$3
+   LEFT JOIN result_publication_records pgr ON pgr.learner_id=e.learner_id AND pgr.school_id=c.school_id AND pgr.academic_year_id=e.academic_year_id AND pgr.term_id=$3 AND pgr.assessment_id IS NULL
+   LEFT JOIN result_publications rp ON rp.id=pgr.publication_id AND rp.school_id=pgr.school_id
    LEFT JOIN learner_guardians lg ON lg.learner_id=e.learner_id
    LEFT JOIN parent_guardians pg ON pg.id=lg.parent_guardian_id AND pg.school_id=c.school_id AND COALESCE(pg.is_active,false)=true AND COALESCE(pg.sms_enabled,false)=true AND COALESCE(pg.communication_consent,false)=true AND COALESCE(trim(pg.phone),'')<>''
    WHERE c.school_id=$1 AND COALESCE(c.is_active,true)=true
@@ -1305,6 +1719,7 @@ router.post('/:schoolId/publication-assessment',schoolBoundary,roles('SCHOOL_ADM
   if(assessmentId&&!assessmentIds.includes(assessmentId))assessmentIds.unshift(assessmentId);
   await ensureResultsCentreSchema();
   await ensureAssessmentPublishSchema();
+  await ensureControlledReleaseSchema();
   await validatePublicationScope(sid,yearId,termId,[],classIds);
   if(!assessmentId)return res.status(400).json({error:'Select an assessment to publish.'});
   if(assessmentIds.length>1000)return res.status(400).json({error:'Too many assessments were selected.'});
@@ -1320,21 +1735,31 @@ router.post('/:schoolId/publication-assessment',schoolBoundary,roles('SCHOOL_ADM
    WHERE m.school_id=$1 AND m.academic_year_id=$2 AND m.term_id=$3 AND m.assessment_id=ANY($4::uuid[]) AND m.mark IS NOT NULL
     AND c.id=ANY($5::uuid[]) AND COALESCE(l.is_active,true)=true
    ORDER BY l.last_name,l.first_name`,[sid,yearId,termId,assessmentIds,classIds])).rows;
-  const prepared=[],skipped=[];
-  for(const learner of learners){
+   const requestedIds=publicationIds(b.learner_ids);
+   if(!requestedIds.length||requestedIds.length>500)
+    return res.status(400).json({error:'Select between 1 and 500 learners from the preview before staging results.'});
+   if(new Set(requestedIds).size!==requestedIds.length)
+    return res.status(400).json({error:'A learner was selected more than once.'});
+   const learnerById=new Map(learners.map(learner=>[String(learner.id),learner]));
+   const outsideScope=requestedIds.filter(id=>!learnerById.has(id));
+   if(outsideScope.length)return res.status(409).json({error:'One or more selected learners have no saved marks in the selected assessment and class audience.',unavailable:outsideScope});
+   const prepared=[],unavailable=[];
+   for(const learnerId of requestedIds){
+    const learner=learnerById.get(learnerId);
    const exists=await db.query('SELECT 1 FROM result_publication_records WHERE school_id=$1 AND learner_id=$2 AND academic_year_id=$3 AND term_id=$4 AND assessment_id=$5 LIMIT 1',[sid,learner.id,yearId,termId,assessmentId]);
-   if(exists.rowCount){skipped.push({learner_id:learner.id,reason:'This assessment was already published for this learner.'});continue;}
+    if(exists.rowCount){unavailable.push({learner_id:learner.id,reason:'This assessment is already staged or published for this learner.'});continue;}
    const snapshot=await assessmentResultSnapshot(sid,learner.id,yearId,termId,assessmentId,assessmentIds);
-   if(!snapshot){skipped.push({learner_id:learner.id,reason:'No saved marks for this assessment.'});continue;}
+    if(!snapshot){unavailable.push({learner_id:learner.id,reason:'No official saved marks are available for this assessment.'});continue;}
    prepared.push({learner,snapshot});
   }
-  if(!prepared.length)return res.status(409).json({error:'Every learner in the selected classes already has this assessment published.',skipped:skipped.length});
+   if(unavailable.length)return res.status(409).json({error:'One or more selected learners cannot be staged. No results were staged.',unavailable});
+   if(!prepared.length)return res.status(409).json({error:'No selected assessment results are ready to stage.'});
   client=await db.pool.connect();
   await client.query('BEGIN');
   const publication=(await client.query(`
-   INSERT INTO result_publications(school_id,academic_year_id,term_id,assessment_id,audience_scope,level_ids,class_ids,learner_count,created_by)
-   VALUES($1,$2,$3,$4,'SELECTED','{}',$5::uuid[],$6,$7)
-   RETURNING id,school_id,academic_year_id,term_id,assessment_id,audience_scope,level_ids,class_ids,status,learner_count,created_at`,[sid,yearId,termId,assessmentId,classIds,prepared.length,req.user.user_id])).rows[0];
+    INSERT INTO result_publications(school_id,academic_year_id,term_id,assessment_id,audience_scope,level_ids,class_ids,learner_count,created_by,status)
+    VALUES($1,$2,$3,$4,'SELECTED','{}',$5::uuid[],$6,$7,'STAGED')
+    RETURNING id,school_id,academic_year_id,term_id,assessment_id,audience_scope,level_ids,class_ids,status,learner_count,created_at`,[sid,yearId,termId,assessmentId,classIds,prepared.length,req.user.user_id])).rows[0];
   let published=0;
   for(const item of prepared){
    const inserted=await client.query(`
@@ -1343,10 +1768,13 @@ router.post('/:schoolId/publication-assessment',schoolBoundary,roles('SCHOOL_ADM
     ON CONFLICT DO NOTHING RETURNING id`,[publication.id,sid,yearId,termId,assessmentId,item.learner.class_id,item.learner.id,JSON.stringify(item.snapshot)]);
    published+=inserted.rowCount;
   }
-  if(!published){await client.query('ROLLBACK');return res.status(409).json({error:'This assessment was already published for all selected learners.',skipped:skipped.length});}
+  if(!published){await client.query('ROLLBACK');return res.status(409).json({error:'A concurrent request staged these learners first. Refresh the preview before continuing.'});}
   await client.query('UPDATE result_publications SET learner_count=$2 WHERE id=$1',[publication.id,published]);
+  await client.query(`INSERT INTO audit_log(school_id,user_id,action,entity_type,entity_id,details)
+   VALUES($1,$2,'RESULT_PUBLICATION_STAGED','result_publication',$3,$4::jsonb)`,
+   [sid,req.user.user_id,publication.id,JSON.stringify({learners:published,assessment_id:assessmentId})]);
   await client.query('COMMIT');
-  res.status(201).json({publication:{...publication,learner_count:published},published,skipped:skipped.length,message:'Assessment results published and saved. Send parent notifications to deliver SMS.'});
+  res.status(201).json({publication:{...publication,learner_count:published},published,skipped:0,message:'Assessment results are staged for review. They are not released to parents and no SMS has been sent.'});
  }catch(e){
   if(client)try{await client.query('ROLLBACK')}catch(rollbackError){console.error('Failed to roll back assessment publication transaction:',rollbackError);}
   if(e.code==='42P01'||e.code==='42703')return res.status(503).json({error:'Apply database migration 036_publish_per_assessment.sql before publishing per assessment.'});

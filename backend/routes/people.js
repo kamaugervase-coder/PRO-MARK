@@ -161,7 +161,7 @@ router.post('/:schoolId/leadership',schoolBoundary,roles('SCHOOL_ADMIN','ADMIN')
   if(conflict)throw Object.assign(new Error(`${role.replaceAll('_',' ')} is already assigned to ${conflict.email}. Remove that role first.`),{status:409});
   await c.query(`DELETE FROM user_school_roles WHERE user_id=$1 AND school_id=$2`,[t.user_id,sid]);
   const out=(await c.query(`INSERT INTO user_school_roles(user_id,school_id,role,mark_entry_enabled) VALUES($1,$2,$3,true) RETURNING id role_id,role`,[t.user_id,sid,role])).rows[0]; await c.query('COMMIT'); res.status(201).json(out);
- }catch(e){try{await c.query('ROLLBACK')}catch{}res.status(e.status||400).json({error:e.message});}finally{c.release();}
+ }catch(e){try{if(c)await c.query('ROLLBACK')}catch{}res.status(e.status||400).json({error:e.message});}finally{if(c)c.release();}
 });
 
 router.get('/:schoolId/teachers',schoolBoundary,async(req,res)=>{try{const q=await db.query(`SELECT t.id,t.staff_no,t.first_name,t.last_name,t.email,t.is_active,t.user_id,COALESCE(string_agg(DISTINCT r.role::text, ', ' ORDER BY r.role::text) FILTER (WHERE r.role IS NOT NULL),NULLIF(t.imported_role::text,''),'NO LOGIN ROLE') account_roles,COALESCE(bool_or(r.mark_entry_enabled),false) mark_entry_enabled FROM teachers t LEFT JOIN user_school_roles r ON r.user_id=t.user_id AND r.school_id=t.school_id WHERE t.school_id=$1 GROUP BY t.id,t.staff_no,t.first_name,t.last_name,t.email,t.is_active,t.user_id ORDER BY t.last_name,t.first_name`,[req.params.schoolId]);res.json(Array.isArray(q?.rows)?q.rows:[])}catch(e){console.error('GET /teachers failed',e);res.status(500).json({error:'Unable to load teachers',detail:e.message});}});
@@ -212,6 +212,61 @@ router.patch('/:schoolId/staff-management/:type/:id',schoolBoundary,roles('SCHOO
  }catch(e){await c.query('ROLLBACK').catch(()=>{});console.error('staff-management PATCH',e);res.status(400).json({error:'Unable to update staff record.'});}
  finally{c.release();}
 });
+router.post('/:schoolId/staff-management/teacher/:teacherId/exit',schoolBoundary,roles('SCHOOL_ADMIN','ADMIN'),async(req,res)=>{
+ const sid=req.params.schoolId,teacherId=req.params.teacherId,b=req.body||{},c=await db.pool.connect();
+ try{
+  const action=String(b.action||'').trim().toUpperCase();
+  const allowed=new Set(['TRANSFER_OUT','RESIGNED','RETIRED','CONTRACT_ENDED','OTHER']);
+  if(!allowed.has(action))return res.status(400).json({error:'Select a valid transfer or exit action.'});
+  const effective=String(b.effective_date||'').trim();
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(effective)||Number.isNaN(Date.parse(`${effective}T00:00:00Z`))||
+    new Date(`${effective}T00:00:00Z`).toISOString().slice(0,10)!==effective)
+   return res.status(400).json({error:'A valid effective date is required.'});
+  if(effective>new Date().toISOString().slice(0,10))
+   return res.status(400).json({error:'A future exit date cannot deactivate a teacher before that date. Use today or an earlier effective date.'});
+  const reason=String(b.reason||b.notes||'').trim();
+  if(!reason)return res.status(400).json({error:'A reason or note is required.'});
+  const destination=String(b.destination_note||b.transfer_note||'').trim();
+  if(action==='TRANSFER_OUT'&&!destination)
+   return res.status(400).json({error:'Enter the destination school or transfer destination.'});
+  if(b.confirmed!==true&&String(b.confirmed).toLowerCase()!==('true'))return res.status(400).json({error:'Authorised administrator confirmation is required.'});
+  await c.query('BEGIN');
+  const teacher=(await c.query('SELECT id,user_id,first_name,last_name,is_active FROM teachers WHERE id=$1 AND school_id=$2 FOR UPDATE',[teacherId,sid])).rows[0];
+  if(!teacher)throw Object.assign(new Error('Teacher not found.'),{status:404});
+  if(!teacher.is_active){
+   await c.query('COMMIT');
+   return res.json({ok:true,action:'ALREADY_EXITED',message:'This teacher exit is already recorded.',teacher_id:teacherId});
+  }
+  const subjectCount=(await c.query(`UPDATE teacher_subject_assignments
+    SET is_active=false,ended_at=$3,ended_reason=$4
+    WHERE school_id=$1 AND teacher_id=$2 AND COALESCE(is_active,true)=true`,[sid,teacherId,new Date(effective+'T00:00:00Z').toISOString(),reason])).rowCount;
+  const classCount=(await c.query(`UPDATE class_teacher_assignments
+    SET is_active=false,ended_at=$3,ended_reason=$4
+    WHERE school_id=$1 AND teacher_id=$2 AND COALESCE(is_active,true)=true`,[sid,teacherId,new Date(effective+'T00:00:00Z').toISOString(),reason])).rowCount;
+  const timetableCount=(await c.query(`UPDATE timetable_entries te SET teacher_id=NULL,updated_at=now()
+    WHERE te.school_id=$1 AND te.teacher_id=$2 AND (
+      (te.term_id IS NOT NULL AND EXISTS(
+        SELECT 1 FROM terms tm WHERE tm.id=te.term_id AND tm.school_id=te.school_id
+          AND (tm.end_date IS NULL OR tm.end_date >= $3::date)
+      )) OR
+      (te.term_id IS NULL AND EXISTS(
+        SELECT 1 FROM academic_years ay WHERE ay.id=te.academic_year_id AND ay.school_id=te.school_id
+          AND (ay.end_date IS NULL OR ay.end_date >= $3::date)
+      ))
+    )`,[sid,teacherId,effective])).rowCount;
+  const roleCount=teacher.user_id?(await c.query('DELETE FROM user_school_roles WHERE school_id=$1 AND user_id=$2',[sid,teacher.user_id])).rowCount:0;
+  await c.query('UPDATE teachers SET is_active=false WHERE id=$1 AND school_id=$2',[teacherId,sid]);
+  await c.query(`INSERT INTO staff_exit_events(school_id,staff_type,teacher_id,action_type,effective_date,destination_note,reason,confirmation,actor_user_id,class_assignments_ended,subject_assignments_ended,role_count_removed)
+    VALUES($1,'TEACHER',$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+    [sid,teacherId,action,effective,destination,reason,'CONFIRMED_BY_AUTHORISED_ADMIN',req.user.user_id,classCount,subjectCount,roleCount]);
+  await c.query(`INSERT INTO audit_log(school_id,user_id,action,entity_type,entity_id,details)
+    VALUES($1,$2,'STAFF_EXIT','TEACHER',$3,$4::jsonb)`,
+    [sid,req.user.user_id,teacherId,JSON.stringify({action,effective_date:effective,destination_note:destination,reason,subject_assignments_ended:subjectCount,class_assignments_ended:classCount,timetable_entries_cleared:timetableCount,role_count_removed:roleCount})]);
+  await c.query('COMMIT');
+  res.json({ok:true,action:'STAFF_EXIT_RECORDED',teacher_id:teacherId,roles_removed:roleCount,subject_assignments_ended:subjectCount,class_assignments_ended:classCount,timetable_entries_cleared:timetableCount,message:'The teacher exit is complete for this school. Historical marks and reports are preserved.'});
+ }catch(e){try{await c.query('ROLLBACK')}catch{}res.status(e.status||400).json({error:e.message});}finally{c.release();}
+});
+
 router.get('/:schoolId/staff',schoolBoundary,roles('SCHOOL_ADMIN','ADMIN','HEADTEACHER','DEPUTY_HEADTEACHER'),async(req,res)=>{
  try{const q=await db.query('SELECT id,staff_no,first_name,last_name,email,phone,designation,department,employment_type,employment_date,is_active,created_at FROM non_teaching_staff WHERE school_id=$1 ORDER BY last_name,first_name',[req.params.schoolId]);res.json(q.rows);}
  catch(e){console.error('GET /staff',e);res.status(500).json({error:'Unable to load staff. Ensure the staff migration has been applied.'});}
@@ -553,21 +608,25 @@ router.post('/:schoolId/promote',schoolBoundary,roles('SCHOOL_ADMIN','ADMIN','HE
   if(String(b.source_year_id)===String(b.destination_year_id)) return res.status(400).json({error:'Promotion must move learners into a different academic year.'});
   await assertBelongs('academic_years',b.source_year_id,sid); await assertBelongs('academic_years',b.destination_year_id,sid);
   await assertBelongs('classes',b.source_class_id,sid); await assertBelongs('classes',b.destination_class_id,sid);
+  await c.query('BEGIN');
+  const srcClass=(await c.query('SELECT id,name,stream,is_active FROM classes WHERE id=$1 AND school_id=$2 FOR UPDATE',[b.source_class_id,sid])).rows[0];
+  const dstClass=(await c.query('SELECT id,name,stream,is_active FROM classes WHERE id=$1 AND school_id=$2 FOR UPDATE',[b.destination_class_id,sid])).rows[0];
+  if(!srcClass||!dstClass)throw Object.assign(new Error('Promotion class context not found.'),{status:404});
+  if(srcClass.is_active===false)throw Object.assign(new Error('The source class is closed. Reopen it or select an open source class.'),{status:409});
+  if(dstClass.is_active===false)throw Object.assign(new Error('The destination class is closed. Reopen or select another destination class.'),{status:409});
   if(req.user.role==='CLASS_TEACHER'){
     const assigned=(await c.query(`SELECT 1 FROM class_teacher_assignments a JOIN teachers t ON t.id=a.teacher_id WHERE a.school_id=$1 AND a.class_id=$2 AND a.academic_year_id=$3 AND t.user_id=$4 AND COALESCE(t.is_active,true)=true LIMIT 1`,[sid,b.source_class_id,b.source_year_id,req.user.user_id])).rows[0];
     if(!assigned)return res.status(403).json({error:'You can only promote learners from your assigned class.'});
   }
   const sourceYear=(await c.query('SELECT id,year_label,start_date,end_date FROM academic_years WHERE id=$1 AND school_id=$2',[b.source_year_id,sid])).rows[0];
   const destYear=(await c.query('SELECT id,year_label,start_date,end_date FROM academic_years WHERE id=$1 AND school_id=$2',[b.destination_year_id,sid])).rows[0];
-  const srcClass=(await c.query('SELECT id,name,stream FROM classes WHERE id=$1 AND school_id=$2',[b.source_class_id,sid])).rows[0];
-  const dstClass=(await c.query('SELECT id,name,stream FROM classes WHERE id=$1 AND school_id=$2',[b.destination_class_id,sid])).rows[0];
   if(!sourceYear||!destYear||!srcClass||!dstClass)return res.status(404).json({error:'Promotion academic context not found.'});
   const learners=(await c.query(`SELECT l.id,l.first_name,l.middle_name,l.last_name,l.admission_no,
       e.class_id,e.status enrollment_status
     FROM learners l JOIN learner_enrollments e ON e.learner_id=l.id AND e.school_id=$1 AND e.academic_year_id=$2
-    WHERE l.school_id=$1 AND l.id=ANY($3::uuid[]) AND e.class_id=$4 AND COALESCE(e.status,'ACTIVE')='ACTIVE'`,[sid,b.source_year_id,ids,b.source_class_id])).rows;
+    WHERE l.school_id=$1 AND l.id=ANY($3::uuid[]) AND e.class_id=$4 AND COALESCE(e.status,'ACTIVE')='ACTIVE'
+    FOR UPDATE OF e`,[sid,b.source_year_id,ids,b.source_class_id])).rows;
   if(learners.length!==ids.length)return res.status(400).json({error:'One or more selected learners are not actively enrolled in the selected source class/year.'});
-  await c.query('BEGIN');
   const effective=(destYear.start_date||new Date().toISOString().slice(0,10));
   for(const l of learners){
     await c.query(`UPDATE learner_enrollments SET status='COMPLETED',ended_at=COALESCE(ended_at,$5) WHERE school_id=$1 AND learner_id=$2 AND academic_year_id=$3 AND class_id=$4`,[sid,l.id,b.source_year_id,b.source_class_id,effective]);
@@ -585,48 +644,182 @@ router.post('/:schoolId/promote',schoolBoundary,roles('SCHOOL_ADMIN','ADMIN','HE
 });
 
 
-router.patch('/:schoolId/learners/:learnerId',schoolBoundary,roles('SCHOOL_ADMIN','ADMIN','CLASS_TEACHER','SENIOR_TEACHER'),async(req,res)=>{
- const sid=req.params.schoolId,learnerId=req.params.learnerId,b=req.body||{};
+router.get('/:schoolId/learners/:learnerId/profile',schoolBoundary,roles('SCHOOL_ADMIN','ADMIN','CLASS_TEACHER','SENIOR_TEACHER'),async(req,res)=>{
+ const sid=req.params.schoolId,learnerId=req.params.learnerId,yearId=String(req.query.academic_year_id||'');
  try{
-  const current=(await db.query(`SELECT l.*,e.academic_year_id,e.class_id AS enrollment_class_id
-    FROM learners l LEFT JOIN learner_enrollments e ON e.learner_id=l.id AND e.school_id=l.school_id
-      AND e.academic_year_id=COALESCE($3,e.academic_year_id)
-    WHERE l.id=$1 AND l.school_id=$2
-    ORDER BY e.enrolled_at DESC NULLS LAST LIMIT 1`,[learnerId,sid,b.academic_year_id||null])).rows[0];
-  if(!current)return res.status(404).json({error:'Learner not found in this school.'});
-  const classId=b.class_id||current.class_id||current.enrollment_class_id;
-  if(b.class_id)await assertBelongs('classes',b.class_id,sid);
+  if(yearId)await assertBelongs('academic_years',yearId,sid);
+  if(req.user.role==='CLASS_TEACHER'&&!yearId)
+   return res.status(400).json({error:'Select an academic year to view this learner profile.'});
+  const learner=(await db.query(`SELECT l.* FROM learners l WHERE l.id=$1 AND l.school_id=$2`,[learnerId,sid])).rows[0];
+  if(!learner)return res.status(404).json({error:'Learner not found in this school.'});
+  const profile=(await db.query(`SELECT admission_date,admission_type,previous_school,county,sub_county,
+    home_address,emergency_name,emergency_phone,allergies,medical_notes,learning_support,
+    residence_type,transport_required,transport_route,documents_pending,guardian_relationship,
+    guardian_alt_phone,guardian_occupation
+    FROM learner_admission_profiles WHERE learner_id=$1 AND school_id=$2`,
+    [learnerId,sid])).rows[0]||{};
+  const enrollment=yearId?(await db.query(`SELECT e.id,e.academic_year_id,e.class_id,e.previous_class_id,e.status,e.enrolled_at,e.ended_at,
+    c.name class_name,c.stream FROM learner_enrollments e
+    LEFT JOIN classes c ON c.id=e.class_id AND c.school_id=e.school_id
+    WHERE e.school_id=$1 AND e.learner_id=$2 AND e.academic_year_id=$3`,
+    [sid,learnerId,yearId])).rows[0]||null:null;
   if(req.user.role==='CLASS_TEACHER'){
-    if(String(classId)!==String(current.class_id||current.enrollment_class_id))return res.status(403).json({error:'A Class Teacher can only edit a learner within the assigned class.'});
-    const yearId=b.academic_year_id||current.academic_year_id;
-    const ok=(await db.query(`SELECT 1 FROM class_teacher_assignments a JOIN teachers t ON t.id=a.teacher_id
-      WHERE a.school_id=$1 AND t.user_id=$2 AND a.class_id=$3 AND a.academic_year_id=$4 LIMIT 1`,
-      [sid,req.user.user_id,classId,yearId])).rows[0];
-    if(!ok)return res.status(403).json({error:'You can only edit learners in your assigned class.'});
+   const assigned=enrollment&&(await db.query(`SELECT 1 FROM class_teacher_assignments a
+     JOIN teachers t ON t.id=a.teacher_id AND t.school_id=a.school_id
+     WHERE a.school_id=$1 AND t.user_id=$2 AND a.class_id=$3 AND a.academic_year_id=$4
+       AND COALESCE(a.is_active,true)=true AND COALESCE(t.is_active,true)=true LIMIT 1`,
+     [sid,req.user.user_id,enrollment.class_id,yearId])).rows[0];
+   if(!assigned)return res.status(403).json({error:'You can only view learners in your assigned class.'});
   }
-  // PATCH must not silently erase fields the caller did not send.
-  const firstName=b.first_name===undefined?current.first_name:clean(b.first_name);
-  const lastName=b.last_name===undefined?current.last_name:clean(b.last_name);
-  if(!clean(firstName)||!clean(lastName))return res.status(400).json({error:'Learner first name and last name are required.'});
-  const admissionNo=b.admission_no===undefined?current.admission_no:(clean(b.admission_no)||null);
-  const assessmentNo=b.assessment_no===undefined?current.assessment_no:(clean(b.assessment_no)||null);
-  const middleName=b.middle_name===undefined?current.middle_name:(clean(b.middle_name)||null);
-  const dob=b.date_of_birth===undefined?current.date_of_birth:(b.date_of_birth||null);
-  const gender=b.gender===undefined?current.gender:(clean(b.gender)||null);
-  const parentPhone=b.parent_phone===undefined?current.parent_phone:(clean(b.parent_phone)||null);
-  const active=b.is_active===undefined?null:(b.is_active===true||b.is_active==='true');
-  const q=await db.query(`UPDATE learners SET admission_no=$3,assessment_no=$4,first_name=$5,middle_name=$6,last_name=$7,date_of_birth=$8,gender=$9,parent_phone=$10,class_id=$11,is_active=COALESCE($12::boolean,is_active)
-    WHERE id=$1 AND school_id=$2 RETURNING *`,
-    [learnerId,sid,admissionNo,assessmentNo,firstName,middleName,lastName,dob,gender,parentPhone,classId,active]);
-  if(!q.rows[0])return res.status(404).json({error:'Learner not found.'});
-  if(b.academic_year_id&&classId){
-    await db.query(`INSERT INTO learner_enrollments(school_id,learner_id,academic_year_id,class_id,status)
-      VALUES($1,$2,$3,$4,'ACTIVE')
-      ON CONFLICT(learner_id,academic_year_id) DO UPDATE SET class_id=EXCLUDED.class_id,status='ACTIVE',ended_at=NULL`,
-      [sid,learnerId,b.academic_year_id,classId]);
+  res.json({learner,admission_profile:profile,enrollment});
+ }catch(e){
+  console.error('Learner profile GET failed:',e);
+  res.status(e.status||400).json({error:e.code==='42P01'?'Apply the existing learner admission profiles migration before viewing extended learner details.':e.message});
+ }
+});
+
+router.patch('/:schoolId/learners/:learnerId',schoolBoundary,roles('SCHOOL_ADMIN','ADMIN','CLASS_TEACHER','SENIOR_TEACHER'),async(req,res)=>{
+ const sid=req.params.schoolId,learnerId=req.params.learnerId,b=req.body||{},c=await db.pool.connect();
+ const learnerFields={
+  admission_no:value=>clean(value)||null,
+  assessment_no:value=>clean(value)||null,
+  first_name:value=>clean(value),
+  middle_name:value=>clean(value)||null,
+  last_name:value=>clean(value),
+  date_of_birth:value=>value||null,
+  gender:value=>clean(value)||null,
+  parent_phone:value=>clean(value)||null,
+  cbc_pathway:value=>clean(value)||null,
+  is_active:value=>value===true||value==='true'
+ };
+ const profileFields={
+  admission_date:value=>value||null,
+  admission_type:value=>String(value||'NEW').trim().toUpperCase(),
+  previous_school:value=>clean(value)||null,
+  county:value=>clean(value)||null,
+  sub_county:value=>clean(value)||null,
+  home_address:value=>clean(value)||null,
+  emergency_name:value=>clean(value)||null,
+  emergency_phone:value=>clean(value)||null,
+  allergies:value=>clean(value)||null,
+  medical_notes:value=>clean(value)||null,
+  learning_support:value=>clean(value)||null,
+  residence_type:value=>clean(value)||null,
+  transport_required:value=>value===true||value==='true',
+  transport_route:value=>clean(value)||null,
+  documents_pending:value=>clean(value)||null,
+  guardian_relationship:value=>clean(value)||null,
+  guardian_alt_phone:value=>clean(value)||null,
+  guardian_occupation:value=>clean(value)||null
+ };
+ const validDate=value=>!value||(/^\d{4}-\d{2}-\d{2}$/.test(String(value))&&
+  !Number.isNaN(Date.parse(`${value}T00:00:00Z`))&&new Date(`${value}T00:00:00Z`).toISOString().slice(0,10)===value);
+ try{
+  const learnerChanges=Object.entries(learnerFields).filter(([field])=>Object.hasOwn(b,field));
+  const profileChanges=Object.entries(profileFields).filter(([field])=>Object.hasOwn(b,field));
+  if(learnerChanges.some(([field])=>['first_name','last_name'].includes(field))&&
+     learnerChanges.some(([field,value])=>['first_name','last_name'].includes(field)&&!clean(b[field])))
+   return res.status(400).json({error:'Learner first name and last name cannot be blank.'});
+  if(Object.hasOwn(b,'date_of_birth')&&!validDate(b.date_of_birth))
+   return res.status(400).json({error:'Date of birth must be a valid YYYY-MM-DD date.'});
+  for(const field of ['admission_date']){
+   if(Object.hasOwn(b,field)&&!validDate(b[field]))return res.status(400).json({error:'Admission date must be a valid YYYY-MM-DD date.'});
   }
-  res.json(q.rows[0]);
- }catch(e){res.status(e.status||400).json({error:e.code==='23505'?'That admission number already exists in this school.':e.message});}
+  if(Object.hasOwn(b,'admission_type')&&!['NEW','TRANSFER','READMISSION'].includes(String(b.admission_type||'').trim().toUpperCase()))
+   return res.status(400).json({error:'Select a valid admission type.'});
+  for(const field of ['is_active','transport_required']){
+   if(Object.hasOwn(b,field)&&![true,false,'true','false'].includes(b[field]))
+    return res.status(400).json({error:`${field.replaceAll('_',' ')} must be true or false.`});
+  }
+  if(Object.hasOwn(b,'effective_date')&&!validDate(b.effective_date))
+   return res.status(400).json({error:'Effective date must be a valid YYYY-MM-DD date.'});
+  const classChanged=Object.hasOwn(b,'class_id');
+  if(classChanged&&(!b.academic_year_id||!String(b.movement_reason||'').trim()))
+   return res.status(400).json({error:'Changing class requires an academic year and a movement reason. Use Remove From Class to unassign a learner.'});
+  if(classChanged&&!b.class_id)return res.status(400).json({error:'Select an active destination class, or use Remove From Class.'});
+  if(classChanged){
+   await assertBelongs('academic_years',b.academic_year_id,sid);
+   await assertBelongs('classes',b.class_id,sid);
+  }
+  await c.query('BEGIN');
+  const current=(await c.query(`SELECT l.* FROM learners l WHERE l.id=$1 AND l.school_id=$2 FOR UPDATE`,[learnerId,sid])).rows[0];
+  if(!current)throw Object.assign(new Error('Learner not found in this school.'),{status:404});
+  let enrollment=null,destination=null;
+  if(classChanged){
+   const year=(await c.query('SELECT id FROM academic_years WHERE id=$1 AND school_id=$2',[b.academic_year_id,sid])).rows[0];
+   destination=(await c.query('SELECT id,is_active FROM classes WHERE id=$1 AND school_id=$2 FOR UPDATE',[b.class_id,sid])).rows[0];
+   if(!year||!destination)throw Object.assign(new Error('Academic year or destination class was not found in this school.'),{status:404});
+   if(destination.is_active===false)throw Object.assign(new Error('Choose an active destination class.'),{status:409});
+   enrollment=(await c.query(`SELECT * FROM learner_enrollments
+    WHERE school_id=$1 AND learner_id=$2 AND academic_year_id=$3 FOR UPDATE`,
+    [sid,learnerId,b.academic_year_id])).rows[0]||null;
+   const sourceClassId=enrollment?.class_id||current.class_id||null;
+   if(req.user.role==='CLASS_TEACHER'){
+    if(String(b.class_id)!==String(sourceClassId))throw Object.assign(new Error('A Class Teacher cannot change a learner’s class.'),{status:403});
+    const assigned=(await c.query(`SELECT 1 FROM class_teacher_assignments a JOIN teachers t ON t.id=a.teacher_id AND t.school_id=a.school_id
+      WHERE a.school_id=$1 AND t.user_id=$2 AND a.class_id=$3 AND a.academic_year_id=$4
+        AND COALESCE(a.is_active,true)=true AND COALESCE(t.is_active,true)=true LIMIT 1`,
+      [sid,req.user.user_id,sourceClassId,b.academic_year_id])).rows[0];
+    if(!assigned)throw Object.assign(new Error('You can only edit learners in your assigned class.'),{status:403});
+   }
+  }else if(req.user.role==='CLASS_TEACHER'){
+   const yearId=String(b.academic_year_id||'');
+   const classId=String(current.class_id||'');
+   const assigned=(await c.query(`SELECT 1 FROM class_teacher_assignments a JOIN teachers t ON t.id=a.teacher_id AND t.school_id=a.school_id
+     WHERE a.school_id=$1 AND t.user_id=$2 AND a.class_id=$3
+       AND ($4::uuid IS NULL OR a.academic_year_id=$4) AND COALESCE(a.is_active,true)=true
+       AND COALESCE(t.is_active,true)=true LIMIT 1`,
+     [sid,req.user.user_id,classId,yearId||null])).rows[0];
+   if(!assigned)throw Object.assign(new Error('You can only edit learners in your assigned class.'),{status:403});
+  }
+  let updated=current;
+  if(learnerChanges.length){
+   const set=learnerChanges.map(([field],index)=>`${field}=$${index+3}`).join(',');
+   const args=learnerChanges.map(([field,normalize])=>normalize(b[field]));
+   updated=(await c.query(`UPDATE learners SET ${set} WHERE id=$1 AND school_id=$2 RETURNING *`,[learnerId,sid,...args])).rows[0];
+  }
+  if(profileChanges.length){
+   const fields=profileChanges.map(([field])=>field),values=profileChanges.map(([field,normalize])=>normalize(b[field]));
+   const columns=['school_id','learner_id',...fields];
+   const placeholders=columns.map((_,index)=>`$${index+1}`).join(',');
+   const updates=fields.map((field,index)=>`${field}=EXCLUDED.${field}`).join(',');
+   await c.query(`INSERT INTO learner_admission_profiles(${columns.join(',')})
+     VALUES(${placeholders}) ON CONFLICT(learner_id) DO UPDATE SET ${updates}`,
+     [sid,learnerId,...values]);
+  }
+  if(classChanged){
+   const oldClassId=enrollment?.class_id||current.class_id||null;
+   const classDiffers=String(oldClassId||'')!==String(b.class_id);
+   if(classDiffers||!enrollment||enrollment.status!=='ACTIVE'){
+    await c.query(`INSERT INTO learner_enrollments(school_id,learner_id,academic_year_id,class_id,previous_class_id,status)
+      VALUES($1,$2,$3,$4,$5,'ACTIVE')
+      ON CONFLICT(learner_id,academic_year_id) DO UPDATE SET
+       previous_class_id=EXCLUDED.previous_class_id,class_id=EXCLUDED.class_id,status='ACTIVE',ended_at=NULL`,
+      [sid,learnerId,b.academic_year_id,b.class_id,oldClassId]);
+    if(classDiffers)await c.query(`INSERT INTO learner_movement_events
+       (school_id,learner_id,academic_year_id,from_class_id,to_class_id,event_type,reason,status,requested_by,approved_by,effective_date,approved_at)
+       VALUES($1,$2,$3,$4,$5,'CLASS_CHANGE',$6,'APPROVED',$7,$7,COALESCE($8::date,CURRENT_DATE),now())`,
+       [sid,learnerId,b.academic_year_id,oldClassId,b.class_id,String(b.movement_reason).trim(),req.user.user_id,b.effective_date||null]);
+    if(!current.class_id||String(current.class_id)===String(oldClassId))
+     await c.query('UPDATE learners SET class_id=$3 WHERE id=$1 AND school_id=$2',[learnerId,sid,b.class_id]);
+   }
+  }
+  if(learnerChanges.length||profileChanges.length||classChanged){
+   await c.query(`INSERT INTO audit_log(school_id,user_id,action,entity_type,entity_id,details)
+     VALUES($1,$2,'LEARNER_PROFILE_UPDATED','LEARNER',$3,$4::jsonb)`,
+     [sid,req.user.user_id,learnerId,JSON.stringify({
+      learner_fields:learnerChanges.map(([field])=>field),
+      profile_fields:profileChanges.map(([field])=>field),
+      class_change:classChanged?{academic_year_id:b.academic_year_id,class_id:b.class_id,reason:String(b.movement_reason||'').trim()}:null
+     })]);
+  }
+  await c.query('COMMIT');
+  res.json(updated);
+ }catch(e){
+  try{await c.query('ROLLBACK')}catch{}
+  console.error('Learner profile PATCH failed:',e);
+  res.status(e.status||400).json({error:e.code==='23505'?'That admission or assessment number already exists in this school.':e.message});
+ }finally{c.release();}
 });
 
 router.post('/:schoolId/learners/bulk',schoolBoundary,roles('SCHOOL_ADMIN','ADMIN','CLASS_TEACHER','SENIOR_TEACHER'),async(req,res)=>{
@@ -687,7 +880,14 @@ router.post('/:schoolId/learners/bulk',schoolBoundary,roles('SCHOOL_ADMIN','ADMI
     const pFirst = pParts[0] || 'Parent', pLast = pParts.slice(1).join(' ') || 'Guardian';
     let pg = null;
     if (pPhone) {
-     pg = (await c.query(`SELECT id FROM parent_guardians WHERE school_id=$1 AND phone=$2 LIMIT 1`, [sid, pPhone])).rows[0];
+    const digits=pPhone.replace(/\D/g,'');
+    if(digits.length<7||digits.length>15)throw Object.assign(new Error(`Invalid guardian phone for ${first} ${last}.`),{status:400});
+    await c.query('SELECT pg_advisory_xact_lock(hashtext($1))',[`${sid}:guardian:phone:${digits}`]);
+    pg = (await c.query(`SELECT id FROM parent_guardians
+     WHERE school_id=$1 AND (
+      regexp_replace(COALESCE(phone,''),'[^0-9]','','g')=$2
+      OR regexp_replace(COALESCE(alt_phone,''),'[^0-9]','','g')=$2
+     ) ORDER BY is_active DESC,created_at LIMIT 1 FOR UPDATE`, [sid, digits])).rows[0];
     }
     if (!pg) {
      pg = (await c.query(`INSERT INTO parent_guardians(school_id, first_name, last_name, phone, relationship) VALUES($1, $2, $3, $4, 'Parent/Guardian') RETURNING id`, [sid, pFirst, pLast, pPhone])).rows[0];
@@ -707,20 +907,39 @@ router.post('/:schoolId/learners/:learnerId/remove-from-class',schoolBoundary,ro
  const sid=req.params.schoolId,learnerId=req.params.learnerId,b=req.body||{},c=await db.pool.connect();
  try{
   if(!b.academic_year_id)return res.status(400).json({error:'Academic year is required when removing a learner from a class.'});
+  const reason=clean(b.reason);
+  if(!reason)return res.status(400).json({error:'A reason is required when removing a learner from a class.'});
+  if(b.effective_date&&(!/^\d{4}-\d{2}-\d{2}$/.test(String(b.effective_date))||
+    Number.isNaN(Date.parse(`${b.effective_date}T00:00:00Z`))))
+   return res.status(400).json({error:'Effective date must be a valid YYYY-MM-DD date.'});
   await assertBelongs('learners',learnerId,sid);
   await assertBelongs('academic_years',b.academic_year_id,sid);
-  const enr=(await c.query(`SELECT le.*,l.first_name,l.middle_name,l.last_name,l.class_id AS learner_class_id FROM learner_enrollments le JOIN learners l ON l.id=le.learner_id WHERE le.school_id=$1 AND le.learner_id=$2 AND le.academic_year_id=$3`,[sid,learnerId,b.academic_year_id])).rows[0];
-  if(!enr)return res.status(404).json({error:'This learner has no enrollment in the selected academic year.'});
-  if(req.user.role==='CLASS_TEACHER'){
-   const ok=(await db.query(`SELECT 1 FROM class_teacher_assignments a JOIN teachers t ON t.id=a.teacher_id WHERE a.school_id=$1 AND t.user_id=$2 AND a.class_id=$3 AND a.academic_year_id=$4 LIMIT 1`,[sid,req.user.user_id,enr.class_id,b.academic_year_id])).rows[0];
-   if(!ok)return res.status(403).json({error:'You can only remove learners from your assigned class.'});
-  }
   await c.query('BEGIN');
+  const learner=(await c.query('SELECT id,class_id FROM learners WHERE id=$1 AND school_id=$2 FOR UPDATE',[learnerId,sid])).rows[0];
+  if(!learner)throw Object.assign(new Error('Learner not found in this school.'),{status:404});
+  const enr=(await c.query(`SELECT * FROM learner_enrollments
+    WHERE school_id=$1 AND learner_id=$2 AND academic_year_id=$3 FOR UPDATE`,
+    [sid,learnerId,b.academic_year_id])).rows[0];
+  if(!enr)throw Object.assign(new Error('This learner has no enrollment in the selected academic year.'),{status:404});
+  if(enr.status!=='ACTIVE')throw Object.assign(new Error('This learner is not actively enrolled in the selected academic year.'),{status:409});
+  if(req.user.role==='CLASS_TEACHER'){
+   const ok=(await c.query(`SELECT 1 FROM class_teacher_assignments a JOIN teachers t ON t.id=a.teacher_id AND t.school_id=a.school_id
+     WHERE a.school_id=$1 AND t.user_id=$2 AND a.class_id=$3 AND a.academic_year_id=$4
+       AND COALESCE(a.is_active,true)=true AND COALESCE(t.is_active,true)=true LIMIT 1`,
+     [sid,req.user.user_id,enr.class_id,b.academic_year_id])).rows[0];
+   if(!ok)throw Object.assign(new Error('You can only remove learners from your assigned class.'),{status:403});
+  }
   await c.query(`UPDATE learner_enrollments SET status='TRANSFERRED_OUT',ended_at=COALESCE(ended_at,now()) WHERE id=$1 AND school_id=$2`,[enr.id,sid]);
-  if(String(enr.learner_class_id)===String(enr.class_id)){
+  if(String(learner.class_id||'')===String(enr.class_id)){
    await c.query('UPDATE learners SET class_id=NULL WHERE id=$1 AND school_id=$2',[learnerId,sid]);
   }
-  try{await c.query(`INSERT INTO learner_movement_events(school_id,learner_id,academic_year_id,from_class_id,event_type,reason,status,requested_by,approved_by,approved_at) VALUES($1,$2,$3,$4,'REMOVED_FROM_CLASS',$5,'APPROVED',$6,$6,now())`,[sid,learnerId,b.academic_year_id,enr.class_id,clean(b.reason)||'Removed from class',req.user.user_id]);}catch(eventError){if(eventError.code!=='42P01')throw eventError;}
+  await c.query(`INSERT INTO learner_movement_events
+    (school_id,learner_id,academic_year_id,from_class_id,event_type,reason,status,requested_by,approved_by,effective_date,approved_at)
+    VALUES($1,$2,$3,$4,'REMOVED_FROM_CLASS',$5,'APPROVED',$6,COALESCE($7::date,CURRENT_DATE),now())`,
+    [sid,learnerId,b.academic_year_id,enr.class_id,reason,req.user.user_id,b.effective_date||null]);
+  await c.query(`INSERT INTO audit_log(school_id,user_id,action,entity_type,entity_id,details)
+    VALUES($1,$2,'LEARNER_REMOVED_FROM_CLASS','LEARNER',$3,$4::jsonb)`,
+    [sid,req.user.user_id,learnerId,JSON.stringify({academic_year_id:b.academic_year_id,class_id:enr.class_id,reason,effective_date:b.effective_date||null})]);
   await c.query('COMMIT');
   res.json({ok:true,learner_id:learnerId,academic_year_id:b.academic_year_id,class_id:enr.class_id,status:'TRANSFERRED_OUT',message:'Learner removed from the class. Historical marks and reports remain preserved.'});
  }catch(e){try{await c.query('ROLLBACK')}catch{}res.status(e.status||400).json({error:e.message});}finally{c.release();}
@@ -766,11 +985,10 @@ router.get('/:schoolId/learners',schoolBoundary,async(req,res)=>{
   res.json((await db.query(`SELECT l.*,cl.name class_name,cl.stream,lv.name level_name,ss.name section_name FROM learners l LEFT JOIN classes cl ON cl.id=l.class_id LEFT JOIN school_levels lv ON lv.id=cl.school_level_id LEFT JOIN school_sections ss ON ss.id=lv.school_section_id WHERE l.school_id=$1${extra} ORDER BY LOWER(CONCAT_WS(' ',l.first_name,l.middle_name,l.last_name)),l.id`,params)).rows);
  }catch(e){res.status(500).json({error:'Unable to load learners'});}
 });
-router.post('/:schoolId/learners',schoolBoundary,roles('SCHOOL_ADMIN','ADMIN','CLASS_TEACHER','SENIOR_TEACHER'),async(req,res)=>{const b=req.body,sid=req.params.schoolId,c=await db.pool.connect();try{if(!clean(b.first_name)||!clean(b.last_name))return res.status(400).json({error:'First name and last name are required'});if(b.class_id)await assertBelongs('classes',b.class_id,sid);if(req.user.role==='CLASS_TEACHER'){if(!b.class_id)return res.status(400).json({error:'Class Teacher must select the assigned class.'});const ok=(await db.query(`SELECT 1 FROM class_teacher_assignments a JOIN teachers t ON t.id=a.teacher_id WHERE a.school_id=$1 AND t.user_id=$2 AND a.class_id=$3 AND a.academic_year_id=$4 AND (a.term_id=$5 OR a.term_id IS NULL) LIMIT 1`,[sid,req.user.user_id,b.class_id,b.academic_year_id,b.term_id||null])).rows[0];if(!ok)return res.status(403).json({error:'You can only add learners to a class assigned to you as Class Teacher.'});}if(b.academic_year_id)await assertBelongs('academic_years',b.academic_year_id,sid);
+router.post('/:schoolId/learners',schoolBoundary,roles('SCHOOL_ADMIN','ADMIN','CLASS_TEACHER','SENIOR_TEACHER'),async(req,res)=>{const b=req.body,sid=req.params.schoolId,c=await db.pool.connect();try{await c.query('BEGIN');if(!clean(b.first_name)||!clean(b.last_name))return res.status(400).json({error:'First name and last name are required'});if(b.class_id){await assertBelongs('classes',b.class_id,sid);const destination=(await c.query('SELECT id,is_active FROM classes WHERE id=$1 AND school_id=$2 FOR UPDATE',[b.class_id,sid])).rows[0];if(!destination||destination.is_active===false)return res.status(409).json({error:'Cannot enroll a learner in a closed class. Choose an active destination class.'});}if(req.user.role==='CLASS_TEACHER'){if(!b.class_id)return res.status(400).json({error:'Class Teacher must select the assigned class.'});const ok=(await db.query(`SELECT 1 FROM class_teacher_assignments a JOIN teachers t ON t.id=a.teacher_id WHERE a.school_id=$1 AND t.user_id=$2 AND a.class_id=$3 AND a.academic_year_id=$4 AND (a.term_id=$5 OR a.term_id IS NULL) LIMIT 1`,[sid,req.user.user_id,b.class_id,b.academic_year_id,b.term_id||null])).rows[0];if(!ok)return res.status(403).json({error:'You can only add learners to a class assigned to you as Class Teacher.'});}if(b.academic_year_id)await assertBelongs('academic_years',b.academic_year_id,sid);
 if(b.admission_workflow==='CONFIRMED'&&(!b.academic_year_id||!b.class_id))return res.status(400).json({error:'Academic year and class are required for admission.'});
 if(b.admission_no||b.assessment_no){const dup=await c.query(`SELECT id,admission_no,assessment_no,first_name,last_name FROM learners WHERE school_id=$1 AND ((NULLIF(trim($2::text),'') IS NOT NULL AND lower(trim(admission_no))=lower(trim($2::text))) OR (NULLIF(trim($3::text),'') IS NOT NULL AND lower(trim(assessment_no))=lower(trim($3::text)))) LIMIT 1`,[sid,b.admission_no||'',b.assessment_no||'']);if(dup.rows.length)return res.status(409).json({error:'An existing learner has this admission or assessment number. Search Learner Enrollment & Promotion before registering.',existing_learner_id:dup.rows[0].id});}
 if(b.guardian_first_name||b.guardian_last_name||b.guardian_phone){if(!clean(b.guardian_first_name)||!clean(b.guardian_last_name)||!clean(b.guardian_phone))return res.status(400).json({error:'Provide guardian first name, last name and phone together.'});}
-await c.query('BEGIN');
 if(b.admission_application_id){const app=(await c.query(`SELECT id,status FROM learner_admission_applications WHERE id=$1 AND school_id=$2 FOR UPDATE`,[b.admission_application_id,sid])).rows[0];if(!app||app.status==='CONFIRMED')throw Object.assign(new Error('Application not found or already confirmed'),{status:409});}
 const l=(await c.query(`INSERT INTO learners(school_id,admission_no,assessment_no,first_name,middle_name,last_name,date_of_birth,gender,class_id,parent_phone) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *`,[sid,clean(b.admission_no)||null,clean(b.assessment_no)||null,clean(b.first_name),clean(b.middle_name),clean(b.last_name),b.date_of_birth||null,clean(b.gender)||null,b.class_id||null,clean(b.parent_phone)||null])).rows[0];if(b.academic_year_id&&b.class_id){await c.query(`INSERT INTO learner_enrollments(school_id,learner_id,academic_year_id,class_id) VALUES($1,$2,$3,$4) ON CONFLICT(learner_id,academic_year_id) DO UPDATE SET class_id=EXCLUDED.class_id`,[sid,l.id,b.academic_year_id,b.class_id]);}
 // AUTO_ASSIGN_ADMISSION_FEES_V1
@@ -807,41 +1025,98 @@ const metaFields=['admission_date','admission_type','previous_school','county','
 const admissionType=['NEW','TRANSFER','READMISSION'].includes(String(b.admission_type||'NEW'))?String(b.admission_type||'NEW'):'NEW';
 const meta=metaFields.map(k=>k==='admission_type'?admissionType:(clean(b[k])||null));
 await c.query(`INSERT INTO learner_admission_profiles(learner_id,school_id,${metaFields.join(',')},transport_required,created_by) VALUES($1,$2,${metaFields.map((_,i)=>'$'+(i+3)).join(',')},$20,$21)`,[l.id,sid,...meta,b.transport_required==='true'||b.transport_required===true,req.user.user_id]);
-if(clean(b.guardian_phone)){
- const phone=clean(b.guardian_phone),first=clean(b.guardian_first_name),last=clean(b.guardian_last_name);
- let guardian=(await c.query(`SELECT id FROM parent_guardians WHERE school_id=$1 AND lower(trim(phone))=lower($2) AND lower(trim(first_name))=lower($3) AND lower(trim(last_name))=lower($4) LIMIT 1`,[sid,phone,first,last])).rows[0];
- if(!guardian){guardian=(await c.query(`INSERT INTO parent_guardians(school_id,first_name,last_name,relationship,phone,email,communication_consent,sms_enabled) VALUES($1,$2,$3,$4,$5,$6,$7,$7) RETURNING id`,[sid,first,last,clean(b.guardian_relationship)||null,phone,clean(b.guardian_email)||null,b.guardian_consent===true||b.guardian_consent==='true'])).rows[0];}
+if(clean(b.guardian_phone)||clean(b.guardian_alt_phone)||clean(b.guardian_email)){
+ const phone=clean(b.guardian_phone),altPhone=clean(b.guardian_alt_phone),email=clean(b.guardian_email),first=clean(b.guardian_first_name),last=clean(b.guardian_last_name);
+ if(!first||!last)throw Object.assign(new Error('Guardian first and last names are required when contact details are supplied.'),{status:400});
+ for(const [label,value] of [['phone',phone],['alternate phone',altPhone]])if(value){const digits=value.replace(/\D/g,'');if(digits.length<7||digits.length>15)throw Object.assign(new Error(`Enter a valid guardian ${label} number.`),{status:400});}
+ if(email&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))throw Object.assign(new Error('Enter a valid guardian email address.'),{status:400});
+ const identifiers=[phone,altPhone].filter(Boolean).map(value=>`phone:${value.replace(/\D/g,'')}`);if(email)identifiers.push(`email:${email.toLowerCase()}`);
+ for(const identifier of [...new Set(identifiers)].sort())await c.query('SELECT pg_advisory_xact_lock(hashtext($1))',[`${sid}:guardian:${identifier}`]);
+ let guardian=(await c.query(`SELECT id FROM parent_guardians WHERE school_id=$1 AND (
+  ($2<>'' AND (regexp_replace(COALESCE(phone,''),'[^0-9]','','g')=regexp_replace($2,'[^0-9]','','g') OR regexp_replace(COALESCE(alt_phone,''),'[^0-9]','','g')=regexp_replace($2,'[^0-9]','','g')))
+  OR ($3<>'' AND (regexp_replace(COALESCE(phone,''),'[^0-9]','','g')=regexp_replace($3,'[^0-9]','','g') OR regexp_replace(COALESCE(alt_phone,''),'[^0-9]','','g')=regexp_replace($3,'[^0-9]','','g')))
+  OR ($4<>'' AND lower(trim(COALESCE(email,'')))=lower(trim($4))
+ ) ORDER BY is_active DESC,created_at LIMIT 1 FOR UPDATE`,[sid,phone,altPhone,email])).rows[0];
+ if(!guardian){guardian=(await c.query(`INSERT INTO parent_guardians(school_id,first_name,last_name,relationship,phone,alt_phone,email,communication_consent,sms_enabled) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$8) RETURNING id`,[sid,first,last,clean(b.guardian_relationship)||null,phone||null,altPhone||null,email||null,b.guardian_consent===true||b.guardian_consent==='true'])).rows[0];}
  await c.query(`INSERT INTO learner_guardians(learner_id,parent_guardian_id,is_primary) VALUES($1,$2,true) ON CONFLICT(learner_id,parent_guardian_id) DO UPDATE SET is_primary=true`,[l.id,guardian.id]);
 }
 if(b.admission_application_id)await c.query(`UPDATE learner_admission_applications SET status='CONFIRMED',learner_id=$3,confirmed_at=now(),updated_at=now() WHERE id=$1 AND school_id=$2`,[b.admission_application_id,sid,l.id]);
 await c.query('COMMIT');res.status(201).json(l);}catch(e){await c.query('ROLLBACK');res.status(e.status||400).json({error:e.code==='23505'?'That admission number already exists in this school.':e.message});}finally{c.release();}});
 router.get('/:schoolId/classes',schoolBoundary,async(req,res)=>{try{res.json((await db.query(`SELECT c.*,lv.name level_name,ss.name section_name,(SELECT count(*) FROM learners l WHERE l.class_id=c.id AND l.is_active) learner_count FROM classes c JOIN school_levels lv ON lv.id=c.school_level_id JOIN school_sections ss ON ss.id=lv.school_section_id WHERE c.school_id=$1 AND c.is_active=true ORDER BY ss.sort_order,lv.sort_order,c.name,c.stream`,[req.params.schoolId])).rows)}catch(e){res.status(500).json({error:'Unable to load classes'});}});
+router.get('/:schoolId/classes/closed',schoolBoundary,roles('SCHOOL_ADMIN','ADMIN','HEADTEACHER','DEPUTY_HEADTEACHER','SENIOR_TEACHER'),async(req,res)=>{try{res.json((await db.query(`SELECT c.*,lv.name level_name,ss.name section_name,c.closed_at,c.closure_reason
+  FROM classes c JOIN school_levels lv ON lv.id=c.school_level_id JOIN school_sections ss ON ss.id=lv.school_section_id
+  WHERE c.school_id=$1 AND c.is_active=false ORDER BY c.closed_at DESC NULLS LAST,c.name,c.stream`,[req.params.schoolId])).rows)}catch(e){res.status(500).json({error:'Unable to load closed classes'});}});
 router.post('/:schoolId/classes',schoolBoundary,roles('SCHOOL_ADMIN','ADMIN'),async(req,res)=>{const b=req.body;try{await assertBelongs('school_levels',b.school_level_id,req.params.schoolId);if(!clean(b.name))return res.status(400).json({error:'Class name is required'});const q=await db.query(`INSERT INTO classes(school_id,school_level_id,name,stream) VALUES($1,$2,$3,$4) RETURNING *`,[req.params.schoolId,b.school_level_id,clean(b.name),clean(b.stream)]);res.status(201).json(q.rows[0]);}catch(e){res.status(e.status||400).json({error:e.code==='23505'?'That class and stream already exist.':e.message});}});
 // Remove an incorrectly-created class safely. A class with historical/current data is archived instead of hard-deleted.
 router.patch('/:schoolId/classes/:classId',schoolBoundary,roles('SCHOOL_ADMIN','ADMIN'),async(req,res)=>{const b=req.body||{},sid=req.params.schoolId;try{await assertBelongs('classes',req.params.classId,sid);const name=clean(b.name),stream=clean(b.stream);if(!name)return res.status(400).json({error:'Class name is required'});if(b.school_level_id)await assertBelongs('school_levels',b.school_level_id,sid);const q=await db.query(`UPDATE classes SET name=$3,stream=$4,school_level_id=COALESCE($5,school_level_id) WHERE id=$1 AND school_id=$2 RETURNING *`,[req.params.classId,sid,name,stream||null,b.school_level_id||null]);if(!q.rows[0])return res.status(404).json({error:'Class not found'});res.json(q.rows[0]);}catch(e){res.status(e.status||400).json({error:e.code==='23505'?'That class and stream already exist.':e.message});}});
 
-router.delete('/:schoolId/classes/:classId',schoolBoundary,roles('SCHOOL_ADMIN','ADMIN'),async(req,res)=>{
- const sid=req.params.schoolId,c=await db.pool.connect();
+async function closeClassSafely(req,res,explicitReason){
+ const sid=req.params.schoolId,classId=req.params.classId,b=req.body||{},c=await db.pool.connect();
  try{
-  const cls=(await c.query('SELECT id,name,stream,is_active FROM classes WHERE id=$1 AND school_id=$2',[req.params.classId,sid])).rows[0];
-  if(!cls)return res.status(404).json({error:'Class not found'});
-  const counts=(await c.query(`SELECT
-    (SELECT count(*) FROM learners WHERE class_id=$1) learners,
-    (SELECT count(*) FROM learner_enrollments WHERE class_id=$1) enrollments,
-    (SELECT count(*) FROM marks WHERE class_id=$1) marks,
-    (SELECT count(*) FROM teacher_subject_assignments WHERE class_id=$1) assignments,
-    (SELECT count(*) FROM class_teacher_assignments WHERE class_id=$1) class_teachers,
-    (SELECT count(*) FROM learner_movement_events WHERE from_class_id=$1 OR to_class_id=$1) movements`,[cls.id])).rows[0];
-  const used=Object.values(counts).some(v=>Number(v)>0);
-  if(used){
-    await c.query('UPDATE classes SET is_active=false WHERE id=$1 AND school_id=$2',[cls.id,sid]);
-    return res.json({ok:true,action:'ARCHIVED',message:'This class has academic/history records, so it was archived rather than deleted.'});
+  await c.query('BEGIN');
+  const cls=(await c.query('SELECT id,name,stream,is_active,closed_at FROM classes WHERE id=$1 AND school_id=$2 FOR UPDATE',[classId,sid])).rows[0];
+  if(!cls){await c.query('ROLLBACK');return res.status(404).json({error:'Class not found'});}
+  if(cls.is_active===false){await c.query('ROLLBACK');return res.json({ok:true,action:'ALREADY_CLOSED',message:'This class is already closed and remains available for historical reports.'});}
+  const reason=String(explicitReason||b.reason||b.closure_reason||'').trim();
+  if(!reason){await c.query('ROLLBACK');return res.status(400).json({error:'A reason is required before closing a class.'});}
+  const activeYear=(await c.query(`SELECT id FROM academic_years
+    WHERE school_id=$1 AND (
+      status='ACTIVE' OR (start_date<=CURRENT_DATE AND (end_date IS NULL OR end_date>=CURRENT_DATE))
+    ) ORDER BY CASE WHEN status='ACTIVE' THEN 0 ELSE 1 END,start_date DESC LIMIT 1`,[sid])).rows[0];
+  const enrolled=activeYear?(await c.query(`SELECT l.id,l.first_name,l.middle_name,l.last_name,l.admission_no
+    FROM learner_enrollments le
+    JOIN learners l ON l.id=le.learner_id AND l.school_id=le.school_id
+    WHERE le.school_id=$1 AND le.class_id=$2 AND le.academic_year_id=$3
+      AND COALESCE(le.status,'ACTIVE')='ACTIVE'
+    ORDER BY l.last_name,l.first_name,l.id
+    FOR UPDATE OF le`,[sid,classId,activeYear.id])).rows:[];
+  if(enrolled.length){
+   await c.query('ROLLBACK');
+   return res.status(409).json({
+    error:'Learners are still actively enrolled in this class. Move or promote them to a valid destination class before closing it.',
+    action:'MOVEMENT_REQUIRED',
+    academic_year_id:activeYear.id,
+    learners:enrolled.map(l=>({id:l.id,name:[l.first_name,l.middle_name,l.last_name].filter(Boolean).join(' '),admission_no:l.admission_no}))
+   });
   }
-  await c.query('DELETE FROM classes WHERE id=$1 AND school_id=$2',[cls.id,sid]);
-  res.json({ok:true,action:'DELETED',message:'Class removed successfully.'});
- }catch(e){res.status(400).json({error:e.message});}finally{c.release();}
+  await c.query(`UPDATE classes SET is_active=false,closed_at=now(),closed_by=$3,closure_reason=$4
+    WHERE id=$1 AND school_id=$2`,[classId,sid,req.user.user_id,reason]);
+  await c.query(`INSERT INTO class_lifecycle_events(school_id,class_id,academic_year_id,action,reason,actor_user_id)
+    VALUES($1,$2,$3,'CLOSED',$4,$5)`,[sid,classId,activeYear?.id||null,reason,req.user.user_id]);
+  await c.query(`INSERT INTO audit_log(school_id,user_id,action,entity_type,entity_id,details)
+    VALUES($1,$2,'CLASS_CLOSED','CLASS',$3,$4::jsonb)`,
+    [sid,req.user.user_id,classId,JSON.stringify({reason,academic_year_id:activeYear?.id||null})]);
+  await c.query('COMMIT');
+  res.json({ok:true,action:'CLOSED',message:'Class closed. Historical registers and reports remain available.'});
+ }catch(e){try{await c.query('ROLLBACK')}catch{}res.status(e.status||400).json({error:e.message});}finally{c.release();}
+}
+
+router.delete('/:schoolId/classes/:classId',schoolBoundary,roles('SCHOOL_ADMIN','ADMIN'),closeClassSafely);
+router.post('/:schoolId/classes/:classId/close',schoolBoundary,roles('SCHOOL_ADMIN','ADMIN'),closeClassSafely);
+
+router.patch('/:schoolId/classes/:classId/status',schoolBoundary,roles('SCHOOL_ADMIN','ADMIN'),async(req,res)=>{
+ const sid=req.params.schoolId,classId=req.params.classId,b=req.body||{},active=b.is_active!==false;
+ let c=null;
+ try{
+  if(!active)return closeClassSafely(req,res,b.reason);
+  c=await db.pool.connect();
+  await c.query('BEGIN');
+  const cls=(await c.query('SELECT id,is_active FROM classes WHERE id=$1 AND school_id=$2 FOR UPDATE',[classId,sid])).rows[0];
+  if(!cls){await c.query('ROLLBACK');return res.status(404).json({error:'Class not found'});}
+  if(cls.is_active!==false){await c.query('ROLLBACK');return res.json({ok:true,action:'ALREADY_OPEN',class_id:classId});}
+  const reason=String(b.reason||b.reopen_reason||'').trim();
+  if(!reason){await c.query('ROLLBACK');return res.status(400).json({error:'A reason is required before reopening a class.'});}
+  await c.query(`UPDATE classes SET is_active=true,reopened_at=now(),reopened_by=$3,reopen_reason=$4
+    WHERE id=$1 AND school_id=$2`,[classId,sid,req.user.user_id,reason]);
+  await c.query(`INSERT INTO class_lifecycle_events(school_id,class_id,action,reason,actor_user_id)
+    VALUES($1,$2,'REOPENED',$3,$4)`,[sid,classId,reason,req.user.user_id]);
+  await c.query(`INSERT INTO audit_log(school_id,user_id,action,entity_type,entity_id,details)
+    VALUES($1,$2,'CLASS_REOPENED','CLASS',$3,$4::jsonb)`,
+    [sid,req.user.user_id,classId,JSON.stringify({reason})]);
+  await c.query('COMMIT');
+  res.json({ok:true,action:'REOPENED',message:'Class reopened for valid future operations.'});
+ }catch(e){try{if(c)await c.query('ROLLBACK')}catch{}res.status(e.status||400).json({error:e.message});}finally{if(c)c.release();}
 });
-router.patch('/:schoolId/classes/:classId/status',schoolBoundary,roles('SCHOOL_ADMIN','ADMIN'),async(req,res)=>{try{const active=req.body.is_active!==false;const q=await db.query('UPDATE classes SET is_active=$3 WHERE id=$1 AND school_id=$2 RETURNING *',[req.params.classId,req.params.schoolId,active]);if(!q.rows[0])return res.status(404).json({error:'Class not found'});res.json(q.rows[0]);}catch(e){res.status(400).json({error:e.message});}});
 
 router.get('/:schoolId/subjects',schoolBoundary,async(req,res)=>{try{res.json((await db.query(`SELECT * FROM subjects WHERE school_id=$1 AND is_active ORDER BY name`,[req.params.schoolId])).rows)}catch(e){res.status(500).json({error:'Unable to load subjects'});}});
 router.post('/:schoolId/subjects',schoolBoundary,roles('SCHOOL_ADMIN','ADMIN'),async(req,res)=>{const b=req.body;try{const code=clean(b.code).toUpperCase(),name=clean(b.name);if(!code||!name)return res.status(400).json({error:'Subject code and name are required'});const q=await db.query(`INSERT INTO subjects(school_id,code,name,subject_type) VALUES($1,$2,$3,$4) RETURNING *`,[req.params.schoolId,code,name,clean(b.subject_type)||'LEARNING_AREA']);res.status(201).json(q.rows[0]);}catch(e){res.status(400).json({error:e.code==='23505'?'That subject code already exists.':e.message});}});
@@ -954,7 +1229,7 @@ router.delete('/:schoolId/assignments/:id',schoolBoundary,roles('SCHOOL_ADMIN','
   res.json({ok:true});
  }catch(error){res.status(error.status||400).json({error:error.message});}
 });
-router.get('/:schoolId/class-teachers',schoolBoundary,async(req,res)=>{try{const sid=req.params.schoolId;let teacherId=null;if(req.user.role==='CLASS_TEACHER'){const teacher=(await db.query(`SELECT id FROM teachers WHERE school_id=$1 AND user_id=$2 AND COALESCE(is_active,true)=true LIMIT 1`,[sid,req.user.user_id])).rows[0];if(!teacher)return res.status(403).json({error:'No active teacher profile is linked to this account.'});teacherId=teacher.id;}res.json((await db.query(`SELECT * FROM (SELECT DISTINCT ON (a.class_id,a.academic_year_id,a.term_id) a.*,t.staff_no,t.first_name teacher_first_name,t.last_name teacher_last_name,c.name class_name,c.stream,lv.name level_name,ay.year_label,tm.name term_name FROM class_teacher_assignments a JOIN teachers t ON t.id=a.teacher_id JOIN classes c ON c.id=a.class_id JOIN school_levels lv ON lv.id=c.school_level_id JOIN academic_years ay ON ay.id=a.academic_year_id LEFT JOIN terms tm ON tm.id=a.term_id WHERE a.school_id=$1 AND ($2::uuid IS NULL OR a.teacher_id=$2) ORDER BY a.class_id,a.academic_year_id,a.term_id,a.created_at DESC,a.id DESC) z ORDER BY year_label DESC,class_name,term_name NULLS FIRST,teacher_last_name`,[sid,teacherId])).rows)}catch(e){res.status(e.status||500).json({error:'Unable to load class teachers'});}});
+router.get('/:schoolId/class-teachers',schoolBoundary,async(req,res)=>{try{const sid=req.params.schoolId;let teacherId=null;if(req.user.role==='CLASS_TEACHER'){const teacher=(await db.query(`SELECT id FROM teachers WHERE school_id=$1 AND user_id=$2 AND COALESCE(is_active,true)=true LIMIT 1`,[sid,req.user.user_id])).rows[0];if(!teacher)return res.status(403).json({error:'No active teacher profile is linked to this account.'});teacherId=teacher.id;}res.json((await db.query(`SELECT * FROM (SELECT DISTINCT ON (a.class_id,a.academic_year_id,a.term_id) a.*,t.staff_no,t.first_name teacher_first_name,t.last_name teacher_last_name,c.name class_name,c.stream,lv.name level_name,ay.year_label,tm.name term_name FROM class_teacher_assignments a JOIN teachers t ON t.id=a.teacher_id JOIN classes c ON c.id=a.class_id JOIN school_levels lv ON lv.id=c.school_level_id JOIN academic_years ay ON ay.id=a.academic_year_id LEFT JOIN terms tm ON tm.id=a.term_id WHERE a.school_id=$1 AND COALESCE(a.is_active,true)=true AND ($2::uuid IS NULL OR a.teacher_id=$2) ORDER BY a.class_id,a.academic_year_id,a.term_id,a.created_at DESC,a.id DESC) z ORDER BY year_label DESC,class_name,term_name NULLS FIRST,teacher_last_name`,[sid,teacherId])).rows)}catch(e){res.status(e.status||500).json({error:'Unable to load class teachers'});}});
 router.post('/:schoolId/class-teachers',schoolBoundary,roles('SCHOOL_ADMIN','ADMIN'),async(req,res)=>{
  const b=req.body||{},sid=req.params.schoolId,c=await db.pool.connect();
  try{
@@ -1034,7 +1309,7 @@ router.post('/:schoolId/class-teachers',schoolBoundary,roles('SCHOOL_ADMIN','ADM
 });
 
 router.get('/:schoolId/my-class-teacher-assignments',schoolBoundary,roles('CLASS_TEACHER','TEACHER','SENIOR_TEACHER'),async(req,res)=>{try{
- const q=await db.query(`SELECT * FROM (SELECT DISTINCT ON (a.class_id,a.academic_year_id,a.term_id) a.id,a.teacher_id,a.class_id,a.academic_year_id,a.term_id,c.name class_name,c.stream,lv.name level_name,ay.year_label,tm.name term_name FROM class_teacher_assignments a JOIN teachers t ON t.id=a.teacher_id JOIN classes c ON c.id=a.class_id JOIN school_levels lv ON lv.id=c.school_level_id JOIN academic_years ay ON ay.id=a.academic_year_id LEFT JOIN terms tm ON tm.id=a.term_id WHERE a.school_id=$1 AND t.user_id=$2 ORDER BY a.class_id,a.academic_year_id,a.term_id,a.created_at DESC,a.id DESC) z ORDER BY year_label DESC,class_name,term_name NULLS FIRST`,[req.params.schoolId,req.user.user_id]);res.json(q.rows);
+ const q=await db.query(`SELECT * FROM (SELECT DISTINCT ON (a.class_id,a.academic_year_id,a.term_id) a.id,a.teacher_id,a.class_id,a.academic_year_id,a.term_id,c.name class_name,c.stream,lv.name level_name,ay.year_label,tm.name term_name FROM class_teacher_assignments a JOIN teachers t ON t.id=a.teacher_id JOIN classes c ON c.id=a.class_id JOIN school_levels lv ON lv.id=c.school_level_id JOIN academic_years ay ON ay.id=a.academic_year_id LEFT JOIN terms tm ON tm.id=a.term_id WHERE a.school_id=$1 AND t.user_id=$2 AND COALESCE(a.is_active,true)=true AND COALESCE(t.is_active,true)=true ORDER BY a.class_id,a.academic_year_id,a.term_id,a.created_at DESC,a.id DESC) z ORDER BY year_label DESC,class_name,term_name NULLS FIRST`,[req.params.schoolId,req.user.user_id]);res.json(q.rows);
 }catch(e){res.status(e.status||400).json({error:e.message});}});
 
 router.get('/:schoolId/teacher-assignments/:teacherId',schoolBoundary,async(req,res)=>{

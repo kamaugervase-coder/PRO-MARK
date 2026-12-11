@@ -1,12 +1,21 @@
 require("dotenv").config();
 const express=require("express"),cors=require("cors"),path=require("path"),fs=require("fs");
 const app=express(),PORT=process.env.PORT||3000,HOST=process.env.HOST||'0.0.0.0';
-const db=require("./db"),{ensureAssessmentWorkflowSchema}=require("./schema-compat");
+const db=require("./db"),{ensureAssessmentWorkflowSchema}=require("./schema-compat"),{bumpSchoolVersion}=require("./services/school-change-version");
 let databaseStartupState="initializing";
 app.use(cors());app.use(express.json({limit:"4mb"}));app.use(express.urlencoded({extended:true}));app.use((req,res,next)=>{if(req.path.startsWith("/api/")){res.setHeader("Content-Type","application/json; charset=utf-8");res.setHeader("Cache-Control","private, no-store");}next();});
 app.use((req,res,next)=>{if(req.path.endsWith(".html"))res.setHeader("Cache-Control","no-store, no-cache, must-revalidate, proxy-revalidate");next();});app.use(express.static(path.join(__dirname,"..","public")));fs.mkdirSync(path.join(__dirname,"..","uploads"),{recursive:true});app.use('/uploads',express.static(path.join(__dirname,'..','uploads')));
 app.get("/api/health",async(req,res)=>{try{await db.query("SELECT 1");const ready=databaseStartupState==="ready";res.status(ready?200:503).json({ok:ready,app:"ZELIMU CBC",version:"4.0.9",database:ready?"connected":databaseStartupState,timestamp:new Date().toISOString()});}catch(e){res.status(503).json({ok:false,app:"ZELIMU CBC",version:"4.0.9",database:"unavailable",error:e.message,timestamp:new Date().toISOString()});}});
 app.use("/api",(req,res,next)=>{if(databaseStartupState!=="ready")return res.status(503).json({error:"Service is not ready.",database:databaseStartupState});next();});
+app.use("/api",(req,res,next)=>{
+  if(!['POST','PUT','PATCH','DELETE'].includes(req.method))return next();
+  res.once('finish',()=>{
+    if(res.statusCode<200||res.statusCode>=300)return;
+    const schoolId=req.user?.school_id||req.query?.school_id||req.originalUrl.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i)?.[0];
+    if(schoolId)bumpSchoolVersion(String(schoolId)).catch(error=>console.error('Unable to record school change version:',error));
+  });
+  next();
+});
 app.use("/api/auth",require("./routes/auth"));
 app.use("/api/platform",require("./routes/platform"));
 app.use("/api/school",require("./routes/school"));
@@ -33,6 +42,7 @@ app.use("/api/timetable-generator",require("./routes/timetable-generator"));
 app.use("/api/timetable-config",require("./routes/timetable-config"));
 app.use("/api/resources",require("./routes/resources"));
 app.use("/api/extended",require("./routes/extended"));app.use("/api/docx-import",require("./routes/docx-import"));
+app.use("/api/sync",require("./routes/sync"));
 app.use("/api", (req,res)=>res.status(404).json({error:"API endpoint not found",method:req.method,path:req.originalUrl}));
 app.get("/{*splat}",(req,res)=>res.sendFile(path.join(__dirname,"..","public","index.html")));
 app.use((err,req,res,next)=>{console.error("Unhandled request error:",err);if(res.headersSent)return next(err);if(req.path.startsWith("/api/"))return res.status(err.status||500).json({error:err.message||"Internal server error."});return res.status(err.status||500).send("Internal server error.");});
