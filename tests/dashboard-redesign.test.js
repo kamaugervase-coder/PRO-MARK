@@ -124,6 +124,12 @@ test('dashboard loading feedback and mobile navigation remain accessible',()=>{
   assert.match(modernStyles,/z7-mobile-menu-open \.z7-side[\s\S]*position:fixed!important/);
 });
 
+test('dashboard API requests time out instead of holding startup indefinitely',()=>{
+  assert.match(dashboardLogic,/AbortSignal\.timeout\(20000\)/);
+  assert.match(dashboardLogic,/if\(e\.name==='AbortError'\|\|e\.name==='TimeoutError'\)break/);
+  assert.match(dashboardLogic,/Request timed out after 20 seconds:/);
+});
+
 test('command-centre finance uses a compact role-protected summary endpoint',()=>{
   assert.match(financeRoutes,/router\.get\('\/:schoolId\/dashboard-overview',schoolBoundary,roles\(\.\.\.FINANCE_READ\)/);
   assert.match(financeRoutes,/res\.json\(\{summary:summary\.rows\[0\],payments:payments\.rows\}\)/);

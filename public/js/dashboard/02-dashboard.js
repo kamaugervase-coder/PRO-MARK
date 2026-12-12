@@ -1,7 +1,33 @@
 (function(){'use strict';
 const token=localStorage.getItem('token'),rawUser=localStorage.getItem('user');if(!token||!rawUser){location.href='/login.html';return;}let user;try{user=JSON.parse(rawUser)}catch{localStorage.clear();location.href='/login.html';return;}
 const isPlatformOwner=user.role==='PLATFORM_OWNER';let sid=user.school_id||new URLSearchParams(location.search).get('school_id');if(isPlatformOwner&&!sid){location.href='/owner.html';return;}if(!sid){location.href='/owner.html';return;}const isAdmin=isPlatformOwner||['SCHOOL_ADMIN','ADMIN'].includes(user.role),isBursar=user.role==='BURSAR',isFinance=isAdmin||isBursar,isSubjectTeacher=user.role==='TEACHER',isTeacher=isSubjectTeacher||user.role==='CLASS_TEACHER',isLeadership=['HEADTEACHER','DEPUTY_HEADTEACHER','SENIOR_TEACHER'].includes(user.role),isClassTeacher=user.role==='CLASS_TEACHER',isAnyTeacher=isTeacher;
-const $=id=>document.getElementById(id), api=async(url,opt={})=>{const headers=Object.assign({'Authorization':'Bearer '+localStorage.getItem('token')},opt.headers||{});if(opt.body&&typeof opt.body!=='string'&&!(opt.body instanceof FormData)){headers['Content-Type']='application/json';opt.body=JSON.stringify(opt.body);}const method=String(opt.method||'GET').toUpperCase();let r,lastError;for(let attempt=0;attempt<(method==='GET'?2:1);attempt++){try{r=await fetch(url,{...opt,headers,cache:method==='GET'?'no-store':opt.cache});break}catch(e){lastError=e;if(attempt<1)await new Promise(resolve=>setTimeout(resolve,250));}}if(!r){throw new Error(`Unable to reach the ZELIMU CBC server for this request. Please try again. (${lastError?.message||'network error'})`);}const raw=await r.text();let d={};if(raw.trim()){try{d=JSON.parse(raw)}catch{throw new Error(`Server returned an invalid response (HTTP ${r.status}).`)}}if(r.status===401){localStorage.removeItem('token');localStorage.removeItem('user');location.href='/login.html';throw new Error('Session expired. Please sign in again.')}if(!r.ok){const msg=d.error||`Request failed (${r.status})`;throw new Error(`${msg} [HTTP ${r.status}] ${url}`);}return d;};
+const $=id=>document.getElementById(id);
+const api=async(url,opt={})=>{
+ const headers=Object.assign({'Authorization':'Bearer '+localStorage.getItem('token')},opt.headers||{});
+ if(opt.body&&typeof opt.body!=='string'&&!(opt.body instanceof FormData)){
+  headers['Content-Type']='application/json';opt.body=JSON.stringify(opt.body);
+ }
+ const method=String(opt.method||'GET').toUpperCase();let r,lastError;
+ for(let attempt=0;attempt<(method==='GET'?2:1);attempt++){
+  try{
+   r=await fetch(url,{...opt,headers,cache:method==='GET'?'no-store':opt.cache,signal:opt.signal||AbortSignal.timeout(20000)});
+   break;
+  }catch(e){
+   lastError=e;
+   if(e.name==='AbortError'||e.name==='TimeoutError')break;
+   if(attempt<1)await new Promise(resolve=>setTimeout(resolve,250));
+  }
+ }
+ if(!r){
+  if(lastError?.name==='AbortError'||lastError?.name==='TimeoutError')throw new Error(`Request timed out after 20 seconds: ${url}. Please try again.`);
+  throw new Error(`Unable to reach the ZELIMU CBC server for this request. Please try again. (${lastError?.message||'network error'})`);
+ }
+ const raw=await r.text();let d={};
+ if(raw.trim()){try{d=JSON.parse(raw)}catch{throw new Error(`Server returned an invalid response (HTTP ${r.status}).`)}}
+ if(r.status===401){localStorage.removeItem('token');localStorage.removeItem('user');location.href='/login.html';throw new Error('Session expired. Please sign in again.')}
+ if(!r.ok){const msg=d.error||`Request failed (${r.status})`;throw new Error(`${msg} [HTTP ${r.status}] ${url}`);}
+ return d;
+};
 function opts(el,arr,label,empty='Select…'){if(!el)return;el.innerHTML='';if(!el.multiple){const e=document.createElement('option');e.value='';e.textContent=empty;el.appendChild(e);}for(const x of arr){const o=document.createElement('option');o.value=x.id;o.textContent=label(x);el.appendChild(o);}}
 async function terms(yearId,el,keepBlank=false,emptyLabel){if(!yearId){if(el)el.innerHTML=`<option value="">${emptyLabel||'Select term…'}</option>`;return [];}const previous=el?.value||'';const raw=await api(`/api/school/${sid}/terms/${yearId}`);const r=Array.isArray(raw)?raw:(Array.isArray(raw?.terms)?raw.terms:[]);state.terms[yearId]=r;if(el){opts(el,r,x=>x?.name||`Term ${x?.term_no||''}`,emptyLabel);if(previous&&r.some(x=>String(x.id)===String(previous)))el.value=previous;else if(r.length&&!keepBlank)el.value=r[0].id;} if(el?.id==='dateTerm')syncCalendarDates(r,el.value); return r;}
 function syncCalendarDates(rows,termId){const t=(rows||[]).find(x=>String(x.id)===String(termId));if(!t)return;if($('openingDate'))$('openingDate').value=t.opening_date||t.start_date||'';if($('closingDate'))$('closingDate').value=t.closing_date||t.end_date||'';if($('reopeningDate'))$('reopeningDate').value=t.reopening_date||'';}
