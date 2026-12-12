@@ -6,7 +6,6 @@ let databaseStartupState="initializing";
 app.use(cors());app.use(express.json({limit:"4mb"}));app.use(express.urlencoded({extended:true}));app.use((req,res,next)=>{if(req.path.startsWith("/api/")){res.setHeader("Content-Type","application/json; charset=utf-8");res.setHeader("Cache-Control","private, no-store");}next();});
 app.use((req,res,next)=>{if(req.path.endsWith(".html"))res.setHeader("Cache-Control","no-store, no-cache, must-revalidate, proxy-revalidate");next();});app.use(express.static(path.join(__dirname,"..","public")));fs.mkdirSync(path.join(__dirname,"..","uploads"),{recursive:true});app.use('/uploads',express.static(path.join(__dirname,'..','uploads')));
 app.get("/api/health",async(req,res)=>{try{await db.query("SELECT 1");const ready=databaseStartupState==="ready";res.status(ready?200:503).json({ok:ready,app:"ZELIMU CBC",version:"4.0.9",database:ready?"connected":databaseStartupState,timestamp:new Date().toISOString()});}catch(e){res.status(503).json({ok:false,app:"ZELIMU CBC",version:"4.0.9",database:"unavailable",error:e.message,timestamp:new Date().toISOString()});}});
-app.use("/api",(req,res,next)=>{if(databaseStartupState!=="ready")return res.status(503).json({error:"Service is not ready.",database:databaseStartupState});next();});
 app.use("/api",(req,res,next)=>{
   if(!['POST','PUT','PATCH','DELETE'].includes(req.method))return next();
   res.once('finish',()=>{
@@ -52,8 +51,9 @@ const server = app.listen(PORT, HOST, () => {
   console.log(`ZELIMU CBC listening on ${HOST}:${PORT}`);
 });
 
-(async () => {
+async function runDatabaseCompatibilityChecks() {
   try {
+    databaseStartupState="initializing";
     console.log("ZELIMU CBC: checking database compatibility...");
     await ensureAssessmentWorkflowSchema();
     await require("./extended-schema")();
@@ -62,6 +62,15 @@ const server = app.listen(PORT, HOST, () => {
   } catch (e) {
     databaseStartupState="initialization_failed";
     console.error("ZELIMU CBC database compatibility check failed:", e);
-    // Keep the server running so health checks can report database status.
   }
-})();
+}
+
+async function startDatabaseRecovery() {
+  await runDatabaseCompatibilityChecks();
+  if (databaseStartupState==="ready") return;
+  const retryDelay=Number(process.env.DB_STARTUP_RETRY_MS||30000);
+  const retry=setTimeout(startDatabaseRecovery,Math.max(retryDelay,5000));
+  retry.unref();
+}
+
+startDatabaseRecovery();
