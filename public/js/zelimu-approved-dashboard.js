@@ -357,7 +357,11 @@ function make(){
    const has=el=>[...(el?.options||[])].some(o=>o.value);
    if(!sid||!yearSelect||has(yearSelect))return;
    const h={Authorization:'Bearer '+(localStorage.getItem('token')||'')};
-   const get=async url=>{const r=await fetch(url,{headers:h});if(!r.ok)throw new Error(r.status);return r.json();};
+   const get=async url=>{
+    const r=await fetch(url,{headers:h,signal:AbortSignal.timeout(20000)});
+    if(!r.ok)throw new Error(r.status);
+    return r.json();
+   };
    const list=(r,k)=>Array.isArray(r)?r:(Array.isArray(r?.[k])?r[k]:[]);
    const years=list(await get(`/api/school/${sid}/academic-years`),'years');
    if(!years.length||has(yearSelect))return;
@@ -409,10 +413,15 @@ function make(){
     host.querySelector('.z7-kpis')?.setAttribute('aria-busy',String(busy));
   };
   const request=async(path)=>{
-   const response=await fetch(path,{cache:'no-store',headers:{Authorization:'Bearer '+(localStorage.getItem('token')||'')}});
-   const result=await response.json();
-   if(!response.ok)throw new Error(result.error||`Request failed (${response.status})`);
-   return result;
+   try{
+    const response=await fetch(path,{cache:'no-store',headers:{Authorization:'Bearer '+(localStorage.getItem('token')||'')},signal:AbortSignal.timeout(20000)});
+    const result=await response.json();
+    if(!response.ok)throw new Error(result.error||`Request failed (${response.status})`);
+    return result;
+   }catch(error){
+    if(error.name==='AbortError'||error.name==='TimeoutError')throw new Error(`Request timed out after 20 seconds: ${path}`);
+    throw error;
+   }
   };
   const query=(values)=>new URLSearchParams(Object.entries(values).filter(([,value])=>Boolean(value))).toString();
   const renderBars=(id,title,rows,format=value=>`${Math.round(value)}%`)=>{
@@ -532,8 +541,9 @@ function make(){
    loading=true;queued=false;
    setDashboardBusy(true);
    const live=$('z7LiveStatus'),refreshButton=$('z7Refresh');
-   if(live)live.textContent='Refreshing live school data…';
-   if(refreshButton)refreshButton.disabled=true;
+   try{
+    if(live)live.textContent='Refreshing live school data…';
+    if(refreshButton)refreshButton.disabled=true;
    const year=$('z7YearSelect')?.value||'',term=$('z7TermSelect')?.value||'';
    let classId='';
    if(roles==='CLASS_TEACHER'){
@@ -621,10 +631,22 @@ function make(){
     const failedSources=results.flatMap((result,index)=>result.status==='rejected'&&sources[index]?[sources[index]]:[]);
     live.textContent=`${failedSources.length?`Unavailable: ${failedSources.slice(0,2).join(', ')}${failedSources.length>2?'…':''} · `:''}Updated ${updated} · refreshes every minute`;
    }
-   if(refreshButton)refreshButton.disabled=false;
-   setDashboardBusy(false);
-   loading=false;
-   if(queued){queued=false;setTimeout(load,100);}
+   }catch(error){
+    console.error('Command Centre refresh failed:',error);
+    if(live)live.textContent=`Refresh failed: ${error.message}`;
+    host.querySelectorAll('.z7-loading').forEach(node=>{
+     node.classList.remove('z7-loading');
+     node.setAttribute('aria-busy','false');
+     node.setAttribute('role','alert');
+     node.setAttribute('aria-live','assertive');
+     node.textContent=`Dashboard data could not be displayed: ${error.message}`;
+    });
+   }finally{
+    if(refreshButton)refreshButton.disabled=false;
+    setDashboardBusy(false);
+    loading=false;
+    if(queued){queued=false;setTimeout(load,100);}
+   }
   };
   $('z7Refresh')?.addEventListener('click',load);
   $('z7YearSelect')?.addEventListener('change',()=>setTimeout(load,900));
