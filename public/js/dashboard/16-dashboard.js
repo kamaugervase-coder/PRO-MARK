@@ -10,7 +10,7 @@
   }
   function labelCloseButtons(){
     document.querySelectorAll('.class-delete').forEach(button=>{
-      button.textContent='Close / Archive';
+      if(button.textContent!=='Close / Archive')button.textContent='Close / Archive';
       button.title='Close this class. It will remain available in historical registers and reports.';
       button.classList.remove('danger');
       button.classList.add('secondary');

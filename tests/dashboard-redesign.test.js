@@ -5,6 +5,7 @@ const test=require('node:test');
 
 const dashboard=require('../scripts/dashboard-source')();
 const dashboardLogic=fs.readFileSync(path.join(__dirname,'../public/js/dashboard/02-dashboard.js'),'utf8');
+const dashboardLifecycle=fs.readFileSync(path.join(__dirname,'../public/js/dashboard/16-dashboard.js'),'utf8');
 const assessmentHub=fs.readFileSync(path.join(__dirname,'../public/js/dashboard/12-dashboard.js'),'utf8');
 const approvedDashboard=fs.readFileSync(path.join(__dirname,'../public/js/zelimu-approved-dashboard.js'),'utf8');
 const peopleRoutes=fs.readFileSync(path.join(__dirname,'../backend/routes/people.js'),'utf8');
@@ -122,6 +123,11 @@ test('dashboard loading feedback and mobile navigation remain accessible',()=>{
   assert.match(dashboardLogic,/selected\.focus\(\{preventScroll:true\}\)/);
   assert.match(modernStyles,/prefers-reduced-motion:reduce[\s\S]*\.z7-loading[\s\S]*animation:none!important/);
   assert.match(modernStyles,/z7-mobile-menu-open \.z7-side[\s\S]*position:fixed!important/);
+});
+
+test('class lifecycle observer does not rewrite its own watched DOM repeatedly',()=>{
+  assert.match(dashboardLifecycle,/if\(button\.textContent!=='Close \/ Archive'\)button\.textContent='Close \/ Archive'/);
+  assert.match(dashboard,/16-dashboard\.js\?v=class-lifecycle2/);
 });
 
 test('dashboard API requests time out instead of holding startup indefinitely',()=>{
