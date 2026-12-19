@@ -8,7 +8,11 @@ ZELIMU CBC is a multi-school marks, assessment, merit and report-card platform d
 
 ## Runtime readiness and mobile navigation
 
-The HTTP listener starts before additive database compatibility checks finish, but `/api/health` now returns HTTP 503 until those checks succeed. API requests also return 503 during initialization or after an initialization failure, preventing traffic from reaching an incompletely prepared schema. Review the server log and restore database compatibility before retrying a failed deployment.
+The HTTP listener starts before additive database compatibility checks finish. `/api/health` is a **liveness** probe: it returns HTTP 200 while the process serves requests and PostgreSQL answers, and reports the schema state in its body (`ready`, `initializing` or `initialization_failed`). It returns HTTP 503 only when the database is genuinely unreachable, so a slow migration no longer makes the host restart the instance in a loop.
+
+`/api/ready` is the **readiness** probe: it returns HTTP 200 only after the additive schema chain completes, and HTTP 503 otherwise with a short reason code. Point external traffic or uptime checks that must wait for schema preparation at `/api/ready`; keep host health checks on `/api/health`. Health and readiness responses never expose driver messages, credentials, hosts or ports.
+
+Schema preparation runs on a dedicated serialized bootstrap connection with no client-side query timeout, under a PostgreSQL advisory lock, so two instances cannot run the same DDL at once and a long `CREATE INDEX` is not cancelled. A failed statement is logged as `[ZELIMU schema] statement failed (<SQLSTATE>): <statement preview>` without parameters, and recovery retries with exponential backoff (30s up to 300s) instead of re-running the whole chain every 30 seconds. API requests continue to return 503 for schema-dependent work while initialization is incomplete. Review the server log and restore database compatibility before retrying a failed deployment.
 
 On phones, the dashboard navigation is collapsed behind the **Modules** button; it can be closed directly or closes after a workspace is selected. Desktop navigation and existing role-aware workspace routes are unchanged.
 

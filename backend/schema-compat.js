@@ -1,4 +1,4 @@
-const db = require('./db');
+const db = require('./ddl');
 const fs = require('fs');
 const path = require('path');
 
@@ -320,9 +320,13 @@ async function ensureTeacherAccountLinkingSchema(){
 
 const originalEnsureAssessmentWorkflowSchema=ensureAssessmentWorkflowSchema;
 
+// Schema steps run one at a time across every instance (PostgreSQL advisory
+// lock) and on a connection that is not capped by the request query timeout.
 async function ensureAssessmentWorkflowSchemaWithTeacherLinking(){
-  await originalEnsureAssessmentWorkflowSchema();
-  await ensureTeacherAccountLinkingSchema();
+  return db.withStartupLock(async () => {
+    await originalEnsureAssessmentWorkflowSchema();
+    await ensureTeacherAccountLinkingSchema();
+  });
 }
 
 module.exports = { ensureAssessmentWorkflowSchema: ensureAssessmentWorkflowSchemaWithTeacherLinking, ensureBillingSchema, ensureTeacherAccountLinkingSchema };

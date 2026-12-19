@@ -1,4 +1,4 @@
-const db=require('./db');
+const db=require('./ddl');
 module.exports=async()=>{
 await db.query("-- Additive application workflow: drafts are NOT learners or enrollments.\nCREATE TABLE IF NOT EXISTS learner_admission_applications (\n id uuid PRIMARY KEY DEFAULT gen_random_uuid(),\n school_id uuid NOT NULL REFERENCES schools(id) ON DELETE CASCADE,\n status text NOT NULL DEFAULT 'DRAFT' CHECK (status IN ('DRAFT','PENDING_REVIEW','RETURNED','CONFIRMED')),\n payload jsonb NOT NULL DEFAULT '{}'::jsonb,\n learner_id uuid REFERENCES learners(id) ON DELETE SET NULL,\n review_note text,\n created_by uuid,\n created_at timestamptz NOT NULL DEFAULT now(),\n updated_at timestamptz NOT NULL DEFAULT now(),\n confirmed_at timestamptz\n);\nCREATE INDEX IF NOT EXISTS admission_applications_school_status_idx ON learner_admission_applications(school_id,status,updated_at DESC);\n");
 // Additive Admissions metadata schema. No existing learner records are changed.

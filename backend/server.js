@@ -3,9 +3,36 @@ const express=require("express"),cors=require("cors"),path=require("path"),fs=re
 const app=express(),PORT=process.env.PORT||3000,HOST=process.env.HOST||'0.0.0.0';
 const db=require("./db"),{ensureAssessmentWorkflowSchema}=require("./schema-compat"),{bumpSchoolVersion}=require("./services/school-change-version");
 let databaseStartupState="initializing";
+let lastSchemaError=null;
+// Only a PostgreSQL SQLSTATE is published by the health endpoints. Raw driver
+// messages can contain host names, ports and account names.
+function publicDatabaseReason(error){
+  const code=String(error?.code||'');
+  return /^[0-9A-Z]{5}$/.test(code)?code:'database_unavailable';
+}
 app.use(cors());app.use(express.json({limit:"4mb"}));app.use(express.urlencoded({extended:true}));app.use((req,res,next)=>{if(req.path.startsWith("/api/")){res.setHeader("Content-Type","application/json; charset=utf-8");res.setHeader("Cache-Control","private, no-store");}next();});
 app.use((req,res,next)=>{if(req.path.endsWith(".html"))res.setHeader("Cache-Control","no-store, no-cache, must-revalidate, proxy-revalidate");next();});app.use(express.static(path.join(__dirname,"..","public")));fs.mkdirSync(path.join(__dirname,"..","uploads"),{recursive:true});app.use('/uploads',express.static(path.join(__dirname,'..','uploads')));
-app.get("/api/health",async(req,res)=>{try{await db.query("SELECT 1");const ready=databaseStartupState==="ready";res.status(ready?200:503).json({ok:ready,app:"ZELIMU CBC",version:"4.0.9",database:ready?"connected":databaseStartupState,timestamp:new Date().toISOString()});}catch(e){res.status(503).json({ok:false,app:"ZELIMU CBC",version:"4.0.9",database:"unavailable",error:e.message,timestamp:new Date().toISOString()});}});
+// Liveness: the process is serving HTTP and can reach PostgreSQL. The schema
+// readiness state is reported but never turns this endpoint unhealthy, because
+// the hosting health check restarts the service on a non-200 response - and a
+// restart restarts the schema work that has not finished yet.
+app.get("/api/health",async(req,res)=>{
+  try{
+    await db.query("SELECT 1");
+    res.status(200).json({ok:true,app:"ZELIMU CBC",version:"4.0.9",database:"connected",schema:databaseStartupState,timestamp:new Date().toISOString()});
+  }catch(e){
+    console.error("Health check database failure:",e.code||e.message);
+    res.status(503).json({ok:false,app:"ZELIMU CBC",version:"4.0.9",database:"unavailable",schema:databaseStartupState,reason:publicDatabaseReason(e),timestamp:new Date().toISOString()});
+  }
+});
+// Readiness: true only once the additive schema steps have completed, so
+// operators and deployment tooling can see the real state without restarting
+// the service while it is still preparing the database.
+app.get("/api/ready",async(req,res)=>{
+  const ready=databaseStartupState==="ready";
+  try{await db.query("SELECT 1");}catch(e){return res.status(503).json({ok:false,ready:false,database:"unavailable",schema:databaseStartupState,reason:publicDatabaseReason(e)});}
+  res.status(ready?200:503).json({ok:ready,ready,database:"connected",schema:databaseStartupState,lastError:lastSchemaError?{code:lastSchemaError.code||null,step:lastSchemaError.step||null,at:lastSchemaError.at}:null});
+});
 app.use("/api",(req,res,next)=>{
   if(!['POST','PUT','PATCH','DELETE'].includes(req.method))return next();
   res.once('finish',()=>{
@@ -55,22 +82,54 @@ async function runDatabaseCompatibilityChecks() {
   try {
     databaseStartupState="initializing";
     console.log("ZELIMU CBC: checking database compatibility...");
-    await ensureAssessmentWorkflowSchema();
-    await require("./extended-schema")();
+    const startedAt=Date.now();
+    // One advisory lock covers the whole bootstrap sequence so that the old and
+    // the new instance never create the same tables at the same moment.
+    await require("./ddl").withStartupLock(async()=>{
+      await ensureAssessmentWorkflowSchema();
+      await require("./extended-schema")();
+    });
     databaseStartupState="ready";
-    console.log("ZELIMU CBC: database compatibility checks completed.");
+    lastSchemaError=null;
+    console.log(`ZELIMU CBC: database compatibility checks completed in ${Date.now()-startedAt}ms.`);
   } catch (e) {
     databaseStartupState="initialization_failed";
-    console.error("ZELIMU CBC database compatibility check failed:", e);
+    lastSchemaError={code:e.code||null,step:null,at:new Date().toISOString()};
+    console.error("ZELIMU CBC database compatibility check failed:", e.code||"", e.message||e);
+    // The failing statement is logged by the schema bootstrap connection, which
+    // keeps /api/ready actionable instead of reporting a bare 503.
   }
 }
 
+// Only one compatibility run may be in flight, and a permanent failure must not
+// re-run DDL, and take table locks, every 30 seconds forever.
+let startupRunInFlight=null;
+let startupRetryCount=0;
 async function startDatabaseRecovery() {
-  await runDatabaseCompatibilityChecks();
-  if (databaseStartupState==="ready") return;
-  const retryDelay=Number(process.env.DB_STARTUP_RETRY_MS||30000);
-  const retry=setTimeout(startDatabaseRecovery,Math.max(retryDelay,5000));
-  retry.unref();
+  if (startupRunInFlight) return startupRunInFlight;
+  startupRunInFlight=(async()=>{
+    await runDatabaseCompatibilityChecks();
+    if (databaseStartupState==="ready"){startupRetryCount=0;return;}
+    startupRetryCount=Math.min(startupRetryCount+1,6);
+    const baseDelay=Math.max(Number(process.env.DB_STARTUP_RETRY_MS||30000),5000);
+    const delay=Math.min(baseDelay*Math.pow(2,startupRetryCount-1),300000);
+    console.warn(`ZELIMU CBC: schema compatibility not ready; retrying in ${Math.round(delay/1000)}s (attempt ${startupRetryCount}).`);
+    const retry=setTimeout(()=>{startupRunInFlight=null;startDatabaseRecovery().catch(error=>console.error("ZELIMU CBC: schema recovery failed:",error.code||error.message));},delay);
+    retry.unref();
+  })().catch(error=>{
+    startupRunInFlight=null;
+    console.error("ZELIMU CBC: schema recovery aborted:",error.code||error.message);
+  });
+  return startupRunInFlight;
 }
+
+// Node terminates on an unhandled rejection by default. A single unawaited
+// promise inside a route must not take the whole school portal offline.
+process.on("unhandledRejection",reason=>{
+  console.error("Unhandled promise rejection:",reason?.code||reason?.message||reason);
+});
+process.on("uncaughtException",error=>{
+  console.error("Uncaught exception:",error?.stack||error);
+});
 
 startDatabaseRecovery();
