@@ -182,23 +182,42 @@ function buildLedger({charges=[],payments=[],adjustments=[]}){
  const events=[];
  for(const row of charges){
   events.push({date:dateOnly(row.created_at||row.due_on),sortDate:timestamp(row.created_at||row.due_on),id:String(row.id||''),type:'DEBIT',amount:money(row.amount),description:row.description||'Fee charge'});
+  if(row.voided_at){
+   events.push({date:dateOnly(row.voided_at),sortDate:timestamp(row.voided_at),id:`${row.id||''}-void`,type:'CREDIT',amount:money(row.amount),description:`Voided fee item${row.description?` · ${row.description}`:''}${row.void_reason?` · ${row.void_reason}`:''}`});
+  }
  }
  for(const row of payments){
   if(row.status&&row.status!=='CONFIRMED')continue;
-  events.push({
-   date:dateOnly(row.payment_date),sortDate:timestamp(row.created_at||row.payment_date),id:String(row.id||''),paymentId:row.id,
-   type:'CREDIT',amount:money(row.amount),
-   description:['Payment received',row.receipt_no,row.payment_method?String(row.payment_method).replaceAll('_',' '):'',row.reference?`Ref ${row.reference}`:''].filter(Boolean).join(' · ')
+  const allocations=Array.isArray(row.allocations)?row.allocations:[];
+  const allocated=money(allocations.reduce((sum,item)=>sum+Number(item.amount||0),0));
+  const baseDescription=['Payment received',row.receipt_no,row.payment_method?String(row.payment_method).replaceAll('_',' '):'',row.reference?`Ref ${row.reference}`:''].filter(Boolean).join(' · ');
+  const entries=allocations.map((item,index)=>({
+   amount:money(item.amount),description:`${baseDescription} · ${item.description||'Fee item'}`,
+   id:`${row.id||''}-allocation-${index}`,feeItem:item.description||'Fee item',sortOrder:index
+  }));
+  const unallocated=money(Math.max(0,Number(row.amount)-allocated));
+  if(unallocated>0.009||!entries.length)entries.push({
+   amount:unallocated>0.009?unallocated:money(row.amount),description:`${baseDescription} · On-account credit`,
+   id:`${row.id||''}-account-credit`,feeItem:'On-account credit',sortOrder:entries.length
   });
-  if(row.credit_note_no){
-   events.push({date:dateOnly(row.reversed_at),sortDate:timestamp(row.reversed_at),id:`${row.id||''}-reversal`,type:'DEBIT',amount:money(row.amount),description:`Reversal${row.credit_note_no?` · ${row.credit_note_no}`:''}`});
+  for(const entry of entries){
+   events.push({
+    date:dateOnly(row.payment_date),sortDate:timestamp(row.created_at||row.payment_date),paymentId:row.id,
+    type:'CREDIT',amount:entry.amount,description:entry.description,id:entry.id,
+    feeItem:entry.feeItem,allocationAmount:entry.amount,sortGroup:String(row.id||''),sortOrder:entry.sortOrder
+   });
+   if(row.credit_note_no){
+    events.push({date:dateOnly(row.reversed_at),sortDate:timestamp(row.reversed_at),id:`${entry.id}-reversal`,type:'DEBIT',amount:entry.amount,description:`Reversal${row.credit_note_no?` · ${row.credit_note_no}`:''} · ${entry.feeItem}`});
+   }
   }
  }
  for(const row of adjustments){
   if(row.status!=='APPROVED'||row.adjustment_type==='OPENING_BALANCE')continue;
-  events.push({date:dateOnly(row.created_at),sortDate:timestamp(row.created_at),id:String(row.id||''),type:row.direction,amount:money(row.amount),description:`${String(row.adjustment_type||'ADJUSTMENT').replaceAll('_',' ')}${row.reason?` · ${row.reason}`:''}`});
+  events.push({date:dateOnly(row.created_at),sortDate:timestamp(row.created_at),id:String(row.id||''),type:row.direction,amount:money(row.amount),description:`${String(row.adjustment_type||'ADJUSTMENT').replaceAll('_',' ')}${row.charge_description?` · ${row.charge_description}`:''}${row.reason?` · ${row.reason}`:''}`});
  }
- events.sort((a,b)=>a.date.localeCompare(b.date)||a.sortDate.localeCompare(b.sortDate)||a.id.localeCompare(b.id));
+ events.sort((a,b)=>a.date.localeCompare(b.date)||a.sortDate.localeCompare(b.sortDate)||
+  String(a.sortGroup||a.id).localeCompare(String(b.sortGroup||b.id))||
+  Number(a.sortOrder||0)-Number(b.sortOrder||0)||a.id.localeCompare(b.id));
  let balance=openingBalance,totalDebits=0,totalCredits=0;
  const transactions=[{
   date:'—',description:'Opening Balance',debit:openingBalance>0?openingBalance:0,
@@ -309,6 +328,13 @@ function amountInWords(value){
  return `${words} Kenya Shillings${cents?` and ${underThousand(cents)} Cents`:''} Only`;
 }
 
+function receiptAllocationRows(payment,ledger){
+ const entries=ledger.transactions
+  .filter(row=>row.paymentId===payment.id&&row.allocationAmount>0)
+  .map(row=>({description:row.feeItem||row.description,amount:row.allocationAmount}));
+ return entries.length?entries:[{description:payment.notes||'School fees payment',amount:payment.amount}];
+}
+
 function renderReceipt({res,school,payment,ledger,format='A5'}){
  const settings=format==='A6'?{size:'A6',margin:12,marginBottom:22}:format==='THERMAL'?{size:[226.77,900],margin:17,marginBottom:42}:{size:'A5',margin:31,marginBottom:48};
  const pdf=startPdf(res,`${format.toLowerCase()}-receipt-${payment.receipt_no}.pdf`,school,settings);
@@ -359,7 +385,7 @@ function renderReceipt({res,school,payment,ledger,format='A5'}){
   {label:'AMOUNT (KES)',x:left+width*.78,width:width*.22,align:'right'}
  ];
  drawTableHeader(pdf,cols,school.primary_color,{height:thermal?19:21,fontSize:thermal?6:7});
- tableRow(pdf,cols,[payment.notes||'School fees payment',payment.reference||'—',fmt(payment.amount)],{fontSize:thermal?6:7,padding:4});
+ receiptAllocationRows(payment,ledger).forEach((row,index)=>tableRow(pdf,cols,[row.description,payment.reference||'—',fmt(row.amount)],{fontSize:thermal?6:7,padding:4,index}));
  pdf.moveDown(.6);
  const amountY=pdf.y,amountBoxHeight=thermal||format==='A6'?46:58;
  pdf.save().roundedRect(left,amountY,width,amountBoxHeight,3).fill('#eaf3ff');
@@ -377,10 +403,11 @@ function renderReceipt({res,school,payment,ledger,format='A5'}){
   drawLabelValue(pdf,'Received By',receiverName,left,pdf.y,width,{labelWidth:format==='A6'?75:102,fontSize:size});
   pdf.moveDown(1.4);
  }
- const event=ledger.transactions.find(row=>row.paymentId===payment.id);
+ const paymentEvents=ledger.transactions.filter(row=>row.paymentId===payment.id);
+ const event=paymentEvents[paymentEvents.length-1];
  const previousBalance=event?money(event.balance+Number(payment.amount)):ledger.closingBalance;
- const remainingBalance=event?event.balance:ledger.closingBalance;
  const reversed=Boolean(payment.credit_note_no);
+ const remainingBalance=reversed?ledger.closingBalance:event?event.balance:ledger.closingBalance;
  const balanceY=pdf.y;
  pdf.fillColor(safeColor(school.primary_color)).font('Helvetica-Bold').fontSize(size).text('ACCOUNT BALANCE',left,balanceY,{width});
  const balanceLabel=remainingBalance< -0.009?'CREDIT BALANCE':Math.abs(remainingBalance)<=0.009?'ACCOUNT CLEARED':'OUTSTANDING BALANCE';
@@ -445,7 +472,7 @@ function renderA6Receipt(pdf,school,payment,ledger){
   {label:'AMOUNT',x:left+width*.77,width:width*.23,align:'right'}
  ];
  pdf.y=y;drawTableHeader(pdf,columns,primary,{height:17,fontSize:5.5});
- tableRow(pdf,columns,[payment.notes||'School fees payment',payment.reference||'—',fmt(payment.amount)],{fontSize:6,padding:3});
+ receiptAllocationRows(payment,ledger).forEach((row,index)=>tableRow(pdf,columns,[row.description,payment.reference||'—',fmt(row.amount)],{fontSize:6,padding:3,index}));
  y=pdf.y+4;
  pdf.save().roundedRect(left,y,width,39,2).fill('#eaf3ff');
  pdf.fillColor(primary).font('Helvetica-Bold').fontSize(7).text('AMOUNT RECEIVED',left+4,y+4,{width:width-8,align:'center'});
@@ -464,10 +491,11 @@ function renderA6Receipt(pdf,school,payment,ledger){
   pdf.fillColor('#243449').font('Helvetica').fontSize(6).text(value,left+75,y,{width:width-75});
   y+=9;
  }
- const event=ledger.transactions.find(row=>row.paymentId===payment.id);
+ const paymentEvents=ledger.transactions.filter(row=>row.paymentId===payment.id);
+ const event=paymentEvents[paymentEvents.length-1];
  const previousBalance=event?money(event.balance+Number(payment.amount)):ledger.closingBalance;
- const remainingBalance=event?event.balance:ledger.closingBalance;
  const reversed=Boolean(payment.credit_note_no);
+ const remainingBalance=reversed?ledger.closingBalance:event?event.balance:ledger.closingBalance;
  y+=2;
  pdf.fillColor(primary).font('Helvetica-Bold').fontSize(6).text('ACCOUNT BALANCE',left,y,{width,align:'center'});y+=9;
  const status=remainingBalance< -0.009?'CREDIT BALANCE':Math.abs(remainingBalance)<=0.009?'ACCOUNT CLEARED':'OUTSTANDING BALANCE';

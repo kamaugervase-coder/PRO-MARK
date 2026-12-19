@@ -60,6 +60,29 @@ test('credit balances are classified separately from outstanding balances',()=>{
  assert.equal(ledger.status,'CREDIT');
 });
 
+test('statement ledger shows payment allocations, item discounts, and charge voids',()=>{
+ const ledger=documents.buildLedger({
+  charges:[
+   {id:'tuition',description:'Tuition',amount:'1000.00',created_at:'2026-01-01T08:00:00Z'},
+   {id:'prep',description:'Prep',amount:'500.00',created_at:'2026-01-01T08:00:00Z'},
+   {id:'void-item',description:'Old activity fee',amount:'100.00',created_at:'2026-01-02T08:00:00Z',voided_at:'2026-01-03T08:00:00Z',void_reason:'Fee entered in error'}
+  ],
+  payments:[{
+   id:'payment',receipt_no:'RCP-1',amount:'800.00',payment_date:'2026-01-04',created_at:'2026-01-04T08:00:00Z',status:'CONFIRMED',
+   allocations:[{description:'Tuition',amount:600},{description:'Prep',amount:100}]
+  }],
+  adjustments:[{id:'discount',adjustment_type:'DISCOUNT',direction:'CREDIT',amount:'50.00',reason:'Approved bursary',charge_description:'Tuition',created_at:'2026-01-05T08:00:00Z',status:'APPROVED'}]
+ });
+ const paymentRows=ledger.transactions.filter(row=>row.paymentId==='payment');
+
+ assert.deepEqual(paymentRows.map(row=>[row.feeItem,row.credit]),[
+  ['Tuition',600],['Prep',100],['On-account credit',100]
+ ]);
+ assert.equal(ledger.transactions.some(row=>row.description.includes('Voided fee item · Old activity fee · Fee entered in error')),true);
+ assert.equal(ledger.transactions.some(row=>row.description.includes('DISCOUNT · Tuition · Approved bursary')),true);
+ assert.equal(ledger.closingBalance,650);
+});
+
 test('database timestamps render as calendar dates instead of JavaScript date labels',()=>{
  const ledger=documents.buildLedger({
   charges:[{id:'charge-1',description:'Tuition',amount:'100.00',created_at:new Date('2026-01-02T08:00:00Z')}]
@@ -80,7 +103,12 @@ test('financial PDFs use their selected physical page sizes and paginate stateme
    id:`charge-${String(index).padStart(3,'0')}`,
    description:`Fee item ${index+1} with a detailed charge description`,
    amount:'100.00',created_at:`2026-${String(Math.floor(index/28)+1).padStart(2,'0')}-${String((index%28)+1).padStart(2,'0')}T08:00:00Z`
-  }))
+  })),
+  payments:[{
+   id:'payment-1',receipt_no:'RCP-1',amount:'5000.00',payment_date:'2026-01-03',
+   created_at:'2026-01-03T08:00:00Z',status:'CONFIRMED',
+   allocations:[{description:'Tuition',amount:3000},{description:'Prep',amount:1000}]
+  }]
  });
  const statementPdf=await createPdf(res=>{
   const pdf=documents.startPdf(res,'statement.pdf',school);

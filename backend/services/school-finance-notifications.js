@@ -21,14 +21,14 @@ async function notifyPaymentGuardians({db,deliverSms,schoolId,payment,actorId}){
       AND NULLIF(btrim(pg.phone),'') IS NOT NULL
     ORDER BY pg.id`,[schoolId,context.learner_id]),
   db.query(`SELECT
-    COALESCE((SELECT sum(amount) FROM school_fee_charges WHERE school_id=$1 AND learner_id=$2),0)
+    COALESCE((SELECT sum(amount) FROM school_fee_charges WHERE school_id=$1 AND learner_id=$2 AND voided_at IS NULL),0)
       +COALESCE((SELECT sum(amount) FROM school_finance_adjustments WHERE school_id=$1 AND learner_id=$2 AND status='APPROVED' AND direction='DEBIT'),0) charged,
     COALESCE((SELECT sum(p.amount) FROM school_fee_payments p WHERE p.school_id=$1 AND p.learner_id=$2 AND p.status='CONFIRMED'
       AND NOT EXISTS(SELECT 1 FROM school_fee_payment_reversals r WHERE r.school_id=p.school_id AND r.payment_id=p.id)),0)
       +COALESCE((SELECT sum(amount) FROM school_finance_adjustments WHERE school_id=$1 AND learner_id=$2 AND status='APPROVED' AND direction='CREDIT'),0) credited`,
    [schoolId,context.learner_id]),
   db.query(`SELECT description,amount,due_on FROM school_fee_charges
-    WHERE school_id=$1 AND learner_id=$2 ORDER BY due_on NULLS LAST,created_at DESC LIMIT 5`,
+    WHERE school_id=$1 AND learner_id=$2 AND voided_at IS NULL ORDER BY due_on NULLS LAST,created_at DESC LIMIT 5`,
    [schoolId,context.learner_id]),
   db.query(`SELECT receipt_no,payment_date,amount,payment_method FROM school_fee_payments
     WHERE school_id=$1 AND learner_id=$2 AND status='CONFIRMED'

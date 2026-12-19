@@ -10,7 +10,8 @@ function clientWith(payments,charges){
   allocations,
   async query(sql,params){
    if(sql.includes('FROM school_fee_payments p')&&sql.includes('allocated')){
-    return {rows:payments};
+    return {rows:sql.includes("COALESCE(p.allocation_mode,'AUTO')='AUTO'")
+     ?payments.filter(payment=>payment.allocation_mode!=='MANUAL'):payments};
    }
    if(sql.includes('FROM school_fee_charges ch')){
     return {rows:charges.map(charge=>({...charge}))};
@@ -56,6 +57,23 @@ test('retains prepaid credit when no charges are outstanding',async()=>{
  assert.deepEqual(client.allocations,[]);
  assert.equal(result.allocated,0);
  assert.equal(result.allocationsByPayment.size,0);
+});
+
+test('does not automatically allocate payments explicitly held as manual credit',async()=>{
+ const client=clientWith(
+  [
+   {id:'manual-payment',amount:'70.00',allocated:'0.00',allocation_mode:'MANUAL'},
+   {id:'automatic-payment',amount:'30.00',allocated:'0.00',allocation_mode:'AUTO'}
+  ],
+  [{id:'charge',balance:'100.00'}]
+ );
+
+ const result=await allocateAvailablePayments(client,'school','learner');
+
+ assert.deepEqual(client.allocations,[
+  {schoolId:'school',paymentId:'automatic-payment',chargeId:'charge',amount:30}
+ ]);
+ assert.equal(result.allocationsByPayment.has('manual-payment'),false);
 });
 
 test('creates a payment reference automatically from the method and receipt code',()=>{

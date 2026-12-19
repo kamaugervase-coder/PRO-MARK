@@ -13,6 +13,7 @@ async function allocateAvailablePayments(client,schoolId,learnerId){
    GROUP BY payment_id
   ) a ON a.payment_id=p.id
   WHERE p.school_id=$1 AND p.learner_id=$2 AND p.status='CONFIRMED'
+   AND COALESCE(p.allocation_mode,'AUTO')='AUTO'
    AND NOT EXISTS (
     SELECT 1 FROM school_fee_payment_reversals r
     WHERE r.school_id=p.school_id AND r.payment_id=p.id
@@ -34,7 +35,7 @@ async function allocateAvailablePayments(client,schoolId,learnerId){
     )
    GROUP BY a.charge_id
   ) a ON a.charge_id=ch.id
-  WHERE ch.school_id=$1 AND ch.learner_id=$2
+  WHERE ch.school_id=$1 AND ch.learner_id=$2 AND ch.voided_at IS NULL
    AND ch.amount>COALESCE(a.allocated,0)
   ORDER BY ch.due_on NULLS LAST,ch.created_at,ch.id
  `,[schoolId,learnerId])).rows;

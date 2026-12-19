@@ -44,18 +44,24 @@ async function loadLearnerStatement(schoolId,learnerId){
   db.query(`SELECT l.id,l.admission_no,l.first_name,l.middle_name,l.last_name,COALESCE(l.is_active,true) is_active,c.name class_name,c.stream
    FROM learners l LEFT JOIN classes c ON c.id=l.class_id AND c.school_id=l.school_id
    WHERE l.school_id=$1 AND l.id=$2`,[schoolId,learnerId]),
-  db.query(`SELECT id,description,amount,created_at,due_on FROM school_fee_charges
+  db.query(`SELECT id,description,amount,created_at,due_on,voided_at,void_reason FROM school_fee_charges
    WHERE school_id=$1 AND learner_id=$2 ORDER BY created_at,id`,[schoolId,learnerId]),
   db.query(`SELECT p.id,p.receipt_no,p.amount,p.payment_date,p.payment_method,p.reference,p.created_at,p.status,
+    COALESCE((SELECT json_agg(json_build_object('amount',a.amount,'description',ch.description)
+      ORDER BY ch.due_on NULLS LAST,ch.created_at,ch.id)
+      FROM school_fee_payment_allocations a
+      JOIN school_fee_charges ch ON ch.school_id=a.school_id AND ch.id=a.charge_id
+      WHERE a.school_id=p.school_id AND a.payment_id=p.id),'[]'::json) allocations,
     r.credit_note_no,r.created_at reversed_at
    FROM school_fee_payments p LEFT JOIN school_fee_payment_reversals r
     ON r.school_id=p.school_id AND r.payment_id=p.id
    WHERE p.school_id=$1 AND p.learner_id=$2 AND p.status='CONFIRMED'
    ORDER BY p.payment_date,p.created_at,p.id`,[schoolId,learnerId]),
-  db.query(`SELECT id,adjustment_type,direction,amount,reason,created_at,status
-   FROM school_finance_adjustments
-   WHERE school_id=$1 AND learner_id=$2 AND status='APPROVED'
-   ORDER BY created_at,id`,[schoolId,learnerId])
+  db.query(`SELECT a.id,a.adjustment_type,a.direction,a.amount,a.reason,a.created_at,a.status,ch.description charge_description
+   FROM school_finance_adjustments a
+   LEFT JOIN school_fee_charges ch ON ch.school_id=a.school_id AND ch.id=a.charge_id
+   WHERE a.school_id=$1 AND a.learner_id=$2 AND a.status='APPROVED'
+   ORDER BY a.created_at,a.id`,[schoolId,learnerId])
  ]);
  if(!learner.rows[0])return null;
  return {learner:learner.rows[0],ledger:financeDocumentPdf.buildLedger({

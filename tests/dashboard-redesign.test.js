@@ -137,7 +137,7 @@ test('dashboard API requests time out instead of holding startup indefinitely',(
   assert.match(approvedDashboard,/signal:AbortSignal\.timeout\(20000\)/);
   assert.match(approvedDashboard,/finally\{[\s\S]*setDashboardBusy\(false\)[\s\S]*loading=false/);
   assert.match(dashboard,/zelimu-approved-dashboard\.js\?v=20261212-live-timeouts1/);
-  assert.match(dashboard,/02-dashboard\.js\?v=20261212-dashboard-timeouts1/);
+  assert.match(dashboard,/02-dashboard\.js\?v=20261212-itemized-finance1/);
 });
 
 test('command-centre finance uses a compact role-protected summary endpoint',()=>{

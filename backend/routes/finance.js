@@ -26,6 +26,19 @@ const validMoney=value=>
  Number(value)>0 &&
  Math.round(Number(value)*100)/100===Number(value);
 const validApplicability=value=>['ALL','DAY','BOARDING'].includes(String(value).toUpperCase());
+function normalizePaymentAllocations(value,amount){
+ if(!Array.isArray(value))throw Object.assign(new Error('Fee item allocations must be a list.'),{status:400});
+ const seen=new Set(),allocations=value.map(row=>{
+  const chargeId=String(row?.charge_id||'');
+  if(!UUID.test(chargeId)||!validMoney(row?.amount)||seen.has(chargeId))
+   throw Object.assign(new Error('Choose valid fee items with positive amounts, without duplicates.'),{status:400});
+  seen.add(chargeId);
+  return {chargeId,amount:money(row.amount)};
+ });
+ const total=money(allocations.reduce((sum,row)=>sum+row.amount,0));
+ if(total>amount+0.001)throw Object.assign(new Error('Allocated fee amounts cannot exceed the payment received.'),{status:400});
+ return allocations;
+}
 
 router.get('/:schoolId/dashboard-overview',schoolBoundary,roles(...FINANCE_READ),async(req,res)=>{
  try{
@@ -37,7 +50,7 @@ router.get('/:schoolId/dashboard-overview',schoolBoundary,roles(...FINANCE_READ)
       GREATEST(COALESCE(charged.total,0)-COALESCE(received.ledger_credits,0),0) outstanding,
       GREATEST(COALESCE(received.ledger_credits,0)-COALESCE(charged.total,0),0) prepaid_credit,
       overdue.count overdue_charges
-    FROM (SELECT COALESCE((SELECT sum(amount) FROM school_fee_charges WHERE school_id=$1),0)
+    FROM (SELECT COALESCE((SELECT sum(amount) FROM school_fee_charges WHERE school_id=$1 AND voided_at IS NULL),0)
         +COALESCE((SELECT sum(amount) FROM school_finance_adjustments WHERE school_id=$1 AND status='APPROVED' AND direction='DEBIT'),0) total) charged
     CROSS JOIN (SELECT COALESCE(sum(p.amount),0) total,
         COALESCE(sum(p.amount),0)
@@ -56,7 +69,7 @@ router.get('/:schoolId/dashboard-overview',schoolBoundary,roles(...FINANCE_READ)
         WHERE a.school_id=$1
         GROUP BY a.charge_id
       ) paid ON paid.charge_id=ch.id
-      WHERE ch.school_id=$1 AND ch.due_on<CURRENT_DATE AND ch.amount>COALESCE(paid.allocated,0)) overdue`,[sid]),
+      WHERE ch.school_id=$1 AND ch.voided_at IS NULL AND ch.due_on<CURRENT_DATE AND ch.amount>COALESCE(paid.allocated,0)) overdue`,[sid]),
    db.query(`SELECT amount,payment_date,status FROM school_fee_payments
       WHERE school_id=$1 ORDER BY payment_date DESC,created_at DESC LIMIT 100`,[sid])
   ]);
@@ -70,14 +83,14 @@ router.get('/:schoolId/overview',schoolBoundary,roles(...FINANCE_READ),async(req
   const [structures,learners,charges,payments,summary,balances]=await Promise.all([
    db.query(`SELECT fs.*,ay.year_label,t.name term_name,c.name class_name,c.stream FROM school_fee_structures fs LEFT JOIN academic_years ay ON ay.id=fs.academic_year_id LEFT JOIN terms t ON t.id=fs.term_id LEFT JOIN classes c ON c.id=fs.class_id WHERE fs.school_id=$1 ORDER BY fs.is_active DESC,fs.created_at DESC`,[sid]),
    db.query(`SELECT l.id,l.admission_no,l.first_name,l.middle_name,l.last_name,l.class_id,c.name class_name,c.stream FROM learners l LEFT JOIN classes c ON c.id=l.class_id WHERE l.school_id=$1 AND COALESCE(l.is_active,true)=true ORDER BY c.name,c.stream,l.last_name,l.first_name`,[sid]),
-   db.query(`SELECT ch.id,ch.learner_id,ch.description,ch.amount,ch.due_on,ch.created_at,l.admission_no,l.first_name,l.middle_name,l.last_name,l.class_id,c.name class_name,c.stream,COALESCE(a.allocated,0) amount_paid FROM school_fee_charges ch JOIN learners l ON l.id=ch.learner_id LEFT JOIN classes c ON c.id=l.class_id LEFT JOIN (SELECT a.charge_id,sum(a.amount) allocated FROM school_fee_payment_allocations a JOIN school_fee_payments p ON p.id=a.payment_id AND p.status='CONFIRMED' AND NOT EXISTS(SELECT 1 FROM school_fee_payment_reversals r WHERE r.school_id=p.school_id AND r.payment_id=p.id) WHERE a.school_id=$1 GROUP BY a.charge_id) a ON a.charge_id=ch.id WHERE ch.school_id=$1 ORDER BY ch.due_on NULLS LAST,ch.created_at DESC LIMIT 500`,[sid]),
+   db.query(`SELECT ch.id,ch.learner_id,ch.description,ch.amount,ch.due_on,ch.created_at,l.admission_no,l.first_name,l.middle_name,l.last_name,l.class_id,c.name class_name,c.stream,COALESCE(a.allocated,0) amount_paid,COALESCE(adj.credits,0) item_credits,COALESCE(adj.debits,0) item_debits FROM school_fee_charges ch JOIN learners l ON l.id=ch.learner_id LEFT JOIN classes c ON c.id=l.class_id LEFT JOIN (SELECT a.charge_id,sum(a.amount) allocated FROM school_fee_payment_allocations a JOIN school_fee_payments p ON p.id=a.payment_id AND p.status='CONFIRMED' AND NOT EXISTS(SELECT 1 FROM school_fee_payment_reversals r WHERE r.school_id=p.school_id AND r.payment_id=p.id) WHERE a.school_id=$1 GROUP BY a.charge_id) a ON a.charge_id=ch.id LEFT JOIN (SELECT charge_id,sum(amount) FILTER(WHERE direction='CREDIT') credits,sum(amount) FILTER(WHERE direction='DEBIT') debits FROM school_finance_adjustments WHERE school_id=$1 AND status='APPROVED' AND charge_id IS NOT NULL GROUP BY charge_id) adj ON adj.charge_id=ch.id WHERE ch.school_id=$1 AND ch.voided_at IS NULL ORDER BY ch.due_on NULLS LAST,ch.created_at DESC LIMIT 500`,[sid]),
    db.query(`SELECT p.*,l.admission_no,l.first_name,l.middle_name,l.last_name,l.class_id,c.name class_name,c.stream,r.credit_note_no,r.reason reversal_reason,r.created_at reversed_at,(r.id IS NOT NULL) reversed FROM school_fee_payments p JOIN learners l ON l.id=p.learner_id LEFT JOIN classes c ON c.id=l.class_id LEFT JOIN school_fee_payment_reversals r ON r.school_id=p.school_id AND r.payment_id=p.id WHERE p.school_id=$1 ORDER BY p.payment_date DESC,p.created_at DESC LIMIT 100`,[sid]),
    db.query(`SELECT COALESCE(charged.total,0) charged,COALESCE(received.total,0) collected,
       COALESCE(received.collected_today,0) collected_today,COALESCE(received.collected_this_month,0) collected_this_month,
       COALESCE(charged.total,0)-COALESCE(received.ledger_credits,0) net_balance,
       GREATEST(COALESCE(charged.total,0)-COALESCE(received.ledger_credits,0),0) outstanding,
       GREATEST(COALESCE(received.ledger_credits,0)-COALESCE(charged.total,0),0) prepaid_credit
-    FROM (SELECT COALESCE((SELECT sum(amount) FROM school_fee_charges WHERE school_id=$1),0)
+    FROM (SELECT COALESCE((SELECT sum(amount) FROM school_fee_charges WHERE school_id=$1 AND voided_at IS NULL),0)
         +COALESCE((SELECT sum(amount) FROM school_finance_adjustments WHERE school_id=$1 AND status='APPROVED' AND direction='DEBIT'),0) total) charged
     CROSS JOIN (SELECT COALESCE(sum(p.amount),0) total,
         COALESCE(sum(p.amount),0)
@@ -92,7 +105,7 @@ router.get('/:schoolId/overview',schoolBoundary,roles(...FINANCE_READ),async(req
      COALESCE(adj.total_credit,0) total_credits,
      COALESCE(ch.total_charged,0)+COALESCE(adj.total_debit,0)-COALESCE(pm.total_paid,0)-COALESCE(adj.total_credit,0) balance
     FROM learners l LEFT JOIN classes c ON c.id=l.class_id
-    LEFT JOIN (SELECT learner_id,sum(amount) total_charged FROM school_fee_charges WHERE school_id=$1 GROUP BY learner_id) ch ON ch.learner_id=l.id
+    LEFT JOIN (SELECT learner_id,sum(amount) total_charged FROM school_fee_charges WHERE school_id=$1 AND voided_at IS NULL GROUP BY learner_id) ch ON ch.learner_id=l.id
     LEFT JOIN (SELECT learner_id,sum(p.amount) total_paid FROM school_fee_payments p WHERE p.school_id=$1 AND p.status='CONFIRMED'
       AND NOT EXISTS(SELECT 1 FROM school_fee_payment_reversals r WHERE r.school_id=p.school_id AND r.payment_id=p.id) GROUP BY p.learner_id) pm ON pm.learner_id=l.id
     LEFT JOIN (SELECT learner_id,sum(amount) FILTER (WHERE direction='DEBIT') total_debit,
@@ -100,8 +113,69 @@ router.get('/:schoolId/overview',schoolBoundary,roles(...FINANCE_READ),async(req
       WHERE school_id=$1 AND status='APPROVED' GROUP BY learner_id) adj ON adj.learner_id=l.id
     WHERE l.school_id=$1 AND COALESCE(l.is_active,true)=true ORDER BY c.name,c.stream,l.last_name,l.first_name`,[sid])
   ]);
-  res.json({structures:structures.rows,learners:learners.rows,charges:charges.rows.map(x=>({...x,amount_paid:money(x.amount_paid),balance:money(Number(x.amount)-Number(x.amount_paid))})),payments:payments.rows,balances:balances.rows,summary:summary.rows[0]});
- }catch(e){console.error('School finance overview failed:',e);res.status(500).json({error:'Unable to load school finance records. Verify that migrations 028_school_finance_core.sql, 033_school_fee_ledger_integrity.sql, 034_school_fee_structure_print_notes.sql, and 049_finance_document_enrichment.sql have been applied.'});}
+  res.json({structures:structures.rows,learners:learners.rows,charges:charges.rows.map(x=>({...x,amount_paid:money(x.amount_paid),item_credits:money(x.item_credits),item_debits:money(x.item_debits),balance:money(Math.max(0,Number(x.amount)-Number(x.amount_paid)-Number(x.item_credits)+Number(x.item_debits)))})),payments:payments.rows,balances:balances.rows,summary:summary.rows[0]});
+ }catch(e){console.error('School finance overview failed:',e);res.status(500).json({error:'Unable to load school finance records. Verify that migrations 028_school_finance_core.sql, 033_school_fee_ledger_integrity.sql, 034_school_fee_structure_print_notes.sql, 049_finance_document_enrichment.sql, and tracked migration 007_itemized_school_fee_ledger.sql have been applied.'});}
+});
+
+router.get('/:schoolId/learners/:learnerId/fee-items',schoolBoundary,roles(...FINANCE_ACCESS),async(req,res)=>{
+ try{
+  const {schoolId,learnerId}=req.params;
+  if(!UUID.test(learnerId))return res.status(400).json({error:'Invalid learner ID.'});
+  const rows=await db.query(`SELECT ch.id,ch.description,fs.fee_category,ch.amount,ch.due_on,
+      ch.academic_year_id,ch.term_id,
+      GREATEST(ch.amount-COALESCE(paid.amount,0)-COALESCE(adj.credits,0)+COALESCE(adj.debits,0),0) balance
+    FROM school_fee_charges ch
+    LEFT JOIN school_fee_structures fs ON fs.school_id=ch.school_id AND fs.id=ch.fee_structure_id
+    LEFT JOIN (
+      SELECT a.charge_id,sum(a.amount) amount
+      FROM school_fee_payment_allocations a
+      JOIN school_fee_payments p ON p.school_id=a.school_id AND p.id=a.payment_id AND p.status='CONFIRMED'
+      WHERE a.school_id=$1 AND NOT EXISTS(
+        SELECT 1 FROM school_fee_payment_reversals r WHERE r.school_id=p.school_id AND r.payment_id=p.id
+      )
+      GROUP BY a.charge_id
+    ) paid ON paid.charge_id=ch.id
+    LEFT JOIN (
+      SELECT charge_id,sum(amount) FILTER(WHERE direction='CREDIT') credits,
+        sum(amount) FILTER(WHERE direction='DEBIT') debits
+      FROM school_finance_adjustments WHERE school_id=$1 AND status='APPROVED' AND charge_id IS NOT NULL
+      GROUP BY charge_id
+    ) adj ON adj.charge_id=ch.id
+    WHERE ch.school_id=$1 AND ch.learner_id=$2 AND ch.voided_at IS NULL
+    ORDER BY ch.due_on NULLS LAST,ch.created_at,ch.id`,[schoolId,learnerId]);
+  res.json(rows.rows.filter(row=>Number(row.balance)>0.009).map(row=>({...row,balance:money(row.balance)})));
+ }catch(error){console.error('Load learner fee items failed:',error);res.status(500).json({error:'Unable to load this learner’s outstanding fee items. Verify that tracked migration 007_itemized_school_fee_ledger.sql has been applied.'});}
+});
+
+router.post('/:schoolId/charges/:chargeId/void',schoolBoundary,roles(...FINANCE_ROLES),async(req,res)=>{
+ const {schoolId,chargeId}=req.params,reason=String(req.body?.reason||'').trim(),client=await db.pool.connect();
+ try{
+  if(!UUID.test(chargeId)||reason.length<4||reason.length>500)
+   throw Object.assign(new Error('A valid fee item and a 4-500 character reason are required.'),{status:400});
+  await client.query('BEGIN');
+  const found=(await client.query('SELECT learner_id FROM school_fee_charges WHERE school_id=$1 AND id=$2',[schoolId,chargeId])).rows[0];
+  if(!found)throw Object.assign(new Error('Fee item not found in this school.'),{status:404});
+  await client.query('SELECT id FROM learners WHERE school_id=$1 AND id=$2 FOR UPDATE',[schoolId,found.learner_id]);
+  const charge=(await client.query('SELECT * FROM school_fee_charges WHERE school_id=$1 AND id=$2 FOR UPDATE',[schoolId,chargeId])).rows[0];
+  if(charge.voided_at)throw Object.assign(new Error('This fee item has already been voided.'),{status:409});
+  const paid=Number((await client.query(`SELECT COALESCE(sum(a.amount),0) total
+    FROM school_fee_payment_allocations a JOIN school_fee_payments p ON p.school_id=a.school_id AND p.id=a.payment_id AND p.status='CONFIRMED'
+    WHERE a.school_id=$1 AND a.charge_id=$2
+     AND NOT EXISTS(SELECT 1 FROM school_fee_payment_reversals r WHERE r.school_id=p.school_id AND r.payment_id=p.id)`,[schoolId,chargeId])).rows[0].total);
+  const adjustments=Number((await client.query(`SELECT count(*)::int count FROM school_finance_adjustments
+    WHERE school_id=$1 AND charge_id=$2 AND status='APPROVED'`,[schoolId,chargeId])).rows[0].count);
+  if(paid>0.009||adjustments)
+   throw Object.assign(new Error('A fee item with allocated payments or approved adjustments cannot be removed. Reverse or correct those entries first.'),{status:409});
+  await client.query(`UPDATE school_fee_charges SET voided_at=now(),voided_by=$3,void_reason=$4 WHERE school_id=$1 AND id=$2`,[schoolId,chargeId,req.user.user_id,reason]);
+  await client.query(`INSERT INTO audit_log(school_id,user_id,action,entity_type,entity_id,details)
+    VALUES($1,$2,'SCHOOL_FEE_CHARGE_VOIDED','school_fee_charge',$3,$4::jsonb)`,
+   [schoolId,req.user.user_id,chargeId,JSON.stringify({learner_id:charge.learner_id,description:charge.description,amount:charge.amount,reason})]);
+  await client.query('COMMIT');
+  res.json({ok:true,action:'VOIDED',charge_id:chargeId});
+ }catch(error){
+  await client.query('ROLLBACK').catch(()=>{});
+  res.status(error.status||500).json({error:error.message||'Unable to void fee item.'});
+ }finally{client.release();}
 });
 
 router.post('/:schoolId/structures',schoolBoundary,roles(...FINANCE_ACCESS),async(req,res)=>{
@@ -213,6 +287,7 @@ router.post('/:schoolId/structures/:structureId/assign',schoolBoundary,roles(...
    SELECT DISTINCT p.learner_id
    FROM school_fee_payments p
    WHERE p.school_id=$1 AND p.learner_id=ANY($2::uuid[]) AND p.status='CONFIRMED'
+    AND COALESCE(p.allocation_mode,'AUTO')='AUTO'
     AND NOT EXISTS(SELECT 1 FROM school_fee_payment_reversals r WHERE r.school_id=p.school_id AND r.payment_id=p.id)
     AND p.amount>COALESCE((SELECT sum(a.amount) FROM school_fee_payment_allocations a WHERE a.school_id=p.school_id AND a.payment_id=p.id),0)
   `,[sid,learners.map(row=>row.id)])).rows;
@@ -233,9 +308,34 @@ router.post('/:schoolId/payments',schoolBoundary,roles(...FINANCE_ACCESS),async(
   if(!['CASH','MPESA','BANK','CHEQUE','OTHER'].includes(method))
     throw Object.assign(new Error('Unsupported payment method.'),{status:400});
   const currency=String(b.currency||'KES').toUpperCase();if(currency!=='KES')throw Object.assign(new Error('This first school-finance release supports KES only.'),{status:400});
+  const allocationMode=String(b.allocation_mode||'AUTO').toUpperCase();
+  if(!['AUTO','MANUAL'].includes(allocationMode))throw Object.assign(new Error('Choose automatic or fee-item payment allocation.'),{status:400});
+  const allocations=allocationMode==='MANUAL'?normalizePaymentAllocations(b.allocations||[],amount):[];
+  if(allocationMode==='AUTO'&&Array.isArray(b.allocations)&&b.allocations.length)
+   throw Object.assign(new Error('Fee-item amounts require manual allocation mode.'),{status:400});
   const receipt=`ZFC-${new Date().getUTCFullYear()}-${crypto.randomBytes(8).toString('hex').toUpperCase()}`;
   await c.query('BEGIN');
   const learner=(await c.query('SELECT id FROM learners WHERE id=$1 AND school_id=$2 FOR UPDATE',[b.learner_id,sid])).rows[0];if(!learner)throw Object.assign(new Error('Learner does not belong to this school.'),{status:400});
+  if(allocations.length){
+   const chargeIds=allocations.map(row=>row.chargeId);
+   const balances=(await c.query(`SELECT ch.id,ch.amount
+      -COALESCE((SELECT sum(a.amount) FROM school_fee_payment_allocations a
+        JOIN school_fee_payments p ON p.school_id=a.school_id AND p.id=a.payment_id AND p.status='CONFIRMED'
+        WHERE a.school_id=ch.school_id AND a.charge_id=ch.id
+         AND NOT EXISTS(SELECT 1 FROM school_fee_payment_reversals r WHERE r.school_id=p.school_id AND r.payment_id=p.id)),0)
+      -COALESCE((SELECT sum(amount) FROM school_finance_adjustments WHERE school_id=ch.school_id AND charge_id=ch.id AND status='APPROVED' AND direction='CREDIT'),0)
+      +COALESCE((SELECT sum(amount) FROM school_finance_adjustments WHERE school_id=ch.school_id AND charge_id=ch.id AND status='APPROVED' AND direction='DEBIT'),0)
+      balance
+    FROM school_fee_charges ch
+    WHERE ch.school_id=$1 AND ch.learner_id=$2 AND ch.id=ANY($3::uuid[]) AND ch.voided_at IS NULL
+    FOR UPDATE`,[sid,b.learner_id,chargeIds])).rows;
+   if(balances.length!==allocations.length)throw Object.assign(new Error('One or more selected fee items are no longer active for this learner.'),{status:409});
+   const byId=new Map(balances.map(row=>[String(row.id),money(row.balance)]));
+   for(const allocation of allocations){
+    if(allocation.amount>Number(byId.get(allocation.chargeId)||0)+0.001)
+     throw Object.assign(new Error('An allocated amount exceeds the remaining balance on its fee item.'),{status:409});
+   }
+  }
   const reference=String(b.reference||'').trim()||autoPaymentReference(method,receipt),fingerprint=reference.toLowerCase();
   if(reference){
    await c.query(`SELECT pg_advisory_xact_lock(hashtextextended($1,0))`,[`school-fee-reference:${sid}:${fingerprint}`]);
@@ -248,11 +348,18 @@ router.post('/:schoolId/payments',schoolBoundary,roles(...FINANCE_ACCESS),async(
   const termId=b.term_id||null;
   if(academicYearId){const q=await c.query('SELECT 1 FROM academic_years WHERE id=$1 AND school_id=$2',[academicYearId,sid]);if(!q.rowCount)throw Object.assign(new Error('Academic year does not belong to this school.'),{status:400});}
   if(termId){const q=await c.query('SELECT 1 FROM terms WHERE id=$1 AND school_id=$2 AND ($3::uuid IS NULL OR academic_year_id=$3)',[termId,sid,academicYearId]);if(!q.rowCount)throw Object.assign(new Error('Term does not belong to this school and academic year.'),{status:400});}
-  const payment=(await c.query(`INSERT INTO school_fee_payments(school_id,learner_id,receipt_no,amount,currency,payment_method,reference,reference_fingerprint,payment_date,notes,payer_name,payer_relationship,academic_year_id,term_id,recorded_by) VALUES($1,$2,$3,$4,$5,$6,$7,NULLIF($8,''),COALESCE($9::date,CURRENT_DATE),$10,$11,$12,$13,$14,$15) RETURNING *`,[sid,b.learner_id,receipt,money(amount),currency,method,reference,fingerprint,b.payment_date||null,String(b.notes||'').slice(0,500),payerName,payerRelationship,academicYearId,termId,req.user.user_id])).rows[0];
-  await allocateAvailablePayments(c,sid,b.learner_id);
+  const payment=(await c.query(`INSERT INTO school_fee_payments(school_id,learner_id,receipt_no,amount,currency,payment_method,reference,reference_fingerprint,payment_date,notes,payer_name,payer_relationship,academic_year_id,term_id,allocation_mode,recorded_by) VALUES($1,$2,$3,$4,$5,$6,$7,NULLIF($8,''),COALESCE($9::date,CURRENT_DATE),$10,$11,$12,$13,$14,$15,$16) RETURNING *`,[sid,b.learner_id,receipt,money(amount),currency,method,reference,fingerprint,b.payment_date||null,String(b.notes||'').slice(0,500),payerName,payerRelationship,academicYearId,termId,allocationMode,req.user.user_id])).rows[0];
+  if(allocationMode==='MANUAL'){
+   for(const allocation of allocations){
+    await c.query(`INSERT INTO school_fee_payment_allocations(school_id,payment_id,charge_id,amount) VALUES($1,$2,$3,$4)`,
+     [sid,payment.id,allocation.chargeId,allocation.amount]);
+   }
+  }else{
+   await allocateAvailablePayments(c,sid,b.learner_id);
+  }
   const paymentAllocation=money((await c.query(`SELECT COALESCE(sum(amount),0) allocated FROM school_fee_payment_allocations WHERE school_id=$1 AND payment_id=$2`,[sid,payment.id])).rows[0].allocated);
   const unallocated=money(Number(payment.amount)-paymentAllocation);
-  await c.query(`INSERT INTO audit_log(school_id,user_id,action,entity_type,entity_id,details) VALUES($1,$2,'SCHOOL_FEE_PAYMENT_RECORDED','school_fee_payment',$3,$4::jsonb)`,[sid,req.user.user_id,payment.id,JSON.stringify({receipt_no:receipt,amount:money(amount),currency,learner_id:b.learner_id,payer_name:payerName,payer_relationship:payerRelationship,academic_year_id:academicYearId,term_id:termId,allocated:paymentAllocation,unallocated,reference_fingerprint:reference?fingerprint:null})]);
+  await c.query(`INSERT INTO audit_log(school_id,user_id,action,entity_type,entity_id,details) VALUES($1,$2,'SCHOOL_FEE_PAYMENT_RECORDED','school_fee_payment',$3,$4::jsonb)`,[sid,req.user.user_id,payment.id,JSON.stringify({receipt_no:receipt,amount:money(amount),currency,learner_id:b.learner_id,payer_name:payerName,payer_relationship:payerRelationship,academic_year_id:academicYearId,term_id:termId,allocation_mode:allocationMode,allocations,allocated:paymentAllocation,unallocated,reference_fingerprint:reference?fingerprint:null})]);
   await c.query('COMMIT');
   let notifications;
   try{notifications=await notifySavedPaymentGuardians({db,deliverSms,schoolId:sid,payment,actorId:req.user.user_id});}
@@ -284,17 +391,44 @@ router.post('/:schoolId/adjustments',schoolBoundary,roles(...FINANCE_ACCESS),asy
   const learnerId=String(b.learner_id||''),amount=Number(b.amount);
   const type=['OPENING_BALANCE','BURSARY','DISCOUNT','ADJUSTMENT'].includes(String(b.adjustment_type||'').toUpperCase())?String(b.adjustment_type).toUpperCase():'ADJUSTMENT';
   const direction=['DEBIT','CREDIT'].includes(String(b.direction||'').toUpperCase())?String(b.direction).toUpperCase():null;
+  const chargeId=b.charge_id?String(b.charge_id):null;
   const reason=String(b.reason||'').trim();
   if(!UUID.test(learnerId)||!direction||!validMoney(amount)||reason.length<4||reason.length>500)
    throw Object.assign(new Error('Learner, direction, amount and a reason of 4-500 characters are required.'),{status:400});
+  if(chargeId&&(!UUID.test(chargeId)||!['BURSARY','DISCOUNT'].includes(type)||direction!=='CREDIT'))
+   throw Object.assign(new Error('Fee-item adjustments must be a bursary or discount credit.'),{status:400});
   await c.query('BEGIN');
-  const learner=(await c.query('SELECT id FROM learners WHERE id=$1 AND school_id=$2',[learnerId,sid])).rows[0];
+  const learner=(await c.query('SELECT id FROM learners WHERE id=$1 AND school_id=$2 FOR UPDATE',[learnerId,sid])).rows[0];
   if(!learner)throw Object.assign(new Error('Learner does not belong to this school.'),{status:404});
-  if(b.academic_year_id){const q=await c.query('SELECT 1 FROM academic_years WHERE id=$1 AND school_id=$2',[b.academic_year_id,sid]);if(!q.rowCount)throw Object.assign(new Error('Academic year does not belong to this school.'),{status:400});}
-  if(b.term_id){const q=await c.query('SELECT 1 FROM terms WHERE id=$1 AND school_id=$2 AND ($3::uuid IS NULL OR academic_year_id=$3)',[b.term_id,sid,b.academic_year_id||null]);if(!q.rowCount)throw Object.assign(new Error('Term does not belong to this school and academic year.'),{status:400});}
-  const row=(await c.query(`INSERT INTO school_finance_adjustments(school_id,learner_id,academic_year_id,term_id,adjustment_type,direction,amount,reason,status,recorded_by,approved_by)
-    VALUES($1,$2,$3,$4,$5,$6,$7,$8,'APPROVED',$9,$9) RETURNING *`,
-   [sid,learnerId,b.academic_year_id||null,b.term_id||null,type,direction,money(amount),reason,req.user.user_id])).rows[0];
+  let academicYearId=b.academic_year_id||null,termId=b.term_id||null;
+  if(chargeId){
+   const charge=(await c.query(`SELECT ch.id,ch.academic_year_id,ch.term_id,ch.amount
+      -COALESCE(paid.total,0)-COALESCE(adj.credits,0)+COALESCE(adj.debits,0) balance
+    FROM school_fee_charges ch
+    LEFT JOIN (
+      SELECT a.charge_id,sum(a.amount) total FROM school_fee_payment_allocations a
+      JOIN school_fee_payments p ON p.school_id=a.school_id AND p.id=a.payment_id AND p.status='CONFIRMED'
+      WHERE a.school_id=$1 AND NOT EXISTS(SELECT 1 FROM school_fee_payment_reversals r WHERE r.school_id=p.school_id AND r.payment_id=p.id)
+      GROUP BY a.charge_id
+    ) paid ON paid.charge_id=ch.id
+    LEFT JOIN (
+      SELECT charge_id,sum(amount) FILTER(WHERE direction='CREDIT') credits,
+        sum(amount) FILTER(WHERE direction='DEBIT') debits
+      FROM school_finance_adjustments WHERE school_id=$1 AND status='APPROVED' AND charge_id IS NOT NULL GROUP BY charge_id
+    ) adj ON adj.charge_id=ch.id
+    WHERE ch.school_id=$1 AND ch.id=$2 AND ch.learner_id=$3 AND ch.voided_at IS NULL
+    FOR UPDATE OF ch`,[sid,chargeId,learnerId])).rows[0];
+   if(!charge)throw Object.assign(new Error('Select an active fee item belonging to this learner.'),{status:404});
+   if(amount>money(charge.balance)+0.001)
+    throw Object.assign(new Error('The credit cannot exceed the remaining balance on this fee item.'),{status:400});
+   academicYearId=academicYearId||charge.academic_year_id||null;
+   termId=termId||charge.term_id||null;
+  }
+  if(academicYearId){const q=await c.query('SELECT 1 FROM academic_years WHERE id=$1 AND school_id=$2',[academicYearId,sid]);if(!q.rowCount)throw Object.assign(new Error('Academic year does not belong to this school.'),{status:400});}
+  if(termId){const q=await c.query('SELECT 1 FROM terms WHERE id=$1 AND school_id=$2 AND ($3::uuid IS NULL OR academic_year_id=$3)',[termId,sid,academicYearId]);if(!q.rowCount)throw Object.assign(new Error('Term does not belong to this school and academic year.'),{status:400});}
+  const row=(await c.query(`INSERT INTO school_finance_adjustments(school_id,learner_id,academic_year_id,term_id,adjustment_type,direction,amount,reason,status,recorded_by,approved_by,charge_id)
+    VALUES($1,$2,$3,$4,$5,$6,$7,$8,'APPROVED',$9,$9,$10) RETURNING *`,
+   [sid,learnerId,academicYearId,termId,type,direction,money(amount),reason,req.user.user_id,chargeId])).rows[0];
   await c.query(`INSERT INTO school_finance_audit_events(school_id,actor_id,entity_type,entity_id,action,new_values)
     VALUES($1,$2,'FINANCIAL_ADJUSTMENT',$3,'APPROVED',$4::jsonb)`,
    [sid,req.user.user_id,row.id,JSON.stringify(row)]);
